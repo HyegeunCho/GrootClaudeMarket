@@ -1,7 +1,8 @@
 {
   "name": "game-studio",
-  "version": "1.0.0",
-  "description": "게임 아이디어를 브리프로 구체화하고 세계관·시스템 설계, 레벨 생성, 플레이 가능한 빌드와 자동 QA까지 진행하는 게임 제작 스킬 6종",
+  "version": "1.0.1",
+  "description": "게임 기획부터 구현·레벨 생성·자동 QA까지 진행하고, 필요한 문서를 생성해 Atomic Decomposition의 결정 기록과 동기화하는 스킬 6종",
+  "dependencies": ["atomic-decomposition"],
   "skills": ["./skills/"],
   "author": {
     "name": "Groot"

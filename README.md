@@ -9,7 +9,7 @@
 | `clean-architecture-ddd` | 클린 아키텍처와 DDD 기반 Feature 구현 지침 | skills, commands |
 | `workflow-documenter` | 작업 워크플로우를 마크다운으로 문서화 | skills, agents |
 | `atomic-decomposition` | 기획·구현 의도를 Layer(L0~L4)와 Atom(1문서 1결정) 단위로 분해하여 문서화하고 책으로 엮음 | skills, commands |
-| `game-studio` | 게임 브리프부터 플레이 가능한 빌드와 자동 QA까지 이어 주는 스킬 6종 | skills |
+| `game-studio` | 게임 기획·구현·QA를 진행하며 문서와 결정 기록을 동기화하는 스킬 6종 | skills |
 
 ### clean-architecture-ddd
 
@@ -51,43 +51,51 @@
 
 ### game-studio
 
-게임 프로젝트에서 `/game-studio:game-production`에 아이디어와 목표를 주면 필요한 단계를 골라 진행합니다. 이미 진행 중인 작업은 실제 파일과 검증 기록을 비교해 이어 갑니다. 개별 스킬만 호출할 수도 있습니다.
-
-| 명령 | 맡길 작업 |
-|---|---|
-| [`/game-studio:game-brief`](plugins/game-studio/skills/game-brief/SKILL.md) | 핵심 행동과 재미 가설, 첫 빌드의 범위와 관찰 방법 정리 |
-| [`/game-studio:game-system-design`](plugins/game-studio/skills/game-system-design/SKILL.md) | 입력별 상태 변화, 예외, 기술 설계와 인수 조건 정의 |
-| [`/game-studio:game-worldbuilding`](plugins/game-studio/skills/game-worldbuilding/SKILL.md) | 캐릭터·아트 기준과 사건에서 기능 해금으로 이어지는 흐름 설계 |
-| [`/game-studio:game-level-generator`](plugins/game-studio/skills/game-level-generator/SKILL.md) | 실제 게임 규칙으로 레벨 생성, 해법 재생과 우회 경로 검사 |
-| [`/game-studio:game-automated-qa`](plugins/game-studio/skills/game-automated-qa/SKILL.md) | 규칙·진행·저장·화면 회귀 검사와 재현 근거 정리 |
-| [`/game-studio:game-production`](plugins/game-studio/skills/game-production/SKILL.md) | 단계 선택, 구현·빌드·검증, 피드백 반영과 이어하기 |
-
-게임 프로젝트에서 Claude Code에 다음과 같이 요청할 수 있습니다.
+**v1.0.1**에서는 게임 아이디어만으로 시작할 수 있습니다. 게임 프로젝트 폴더에서 Claude Code를 열고 원하는 작업을 요청하세요. 필요한 문서를 먼저 읽고, 없는 문서는 에이전트가 생성하고 채웁니다. 개별 스킬에서도 같은 절차를 적용합니다.
 
 ```text
-/game-studio:game-production 꽃잎 두 개를 합치면 한 칸이 비는 웹 퍼즐을 만들어줘. 세 판을 플레이할 수 있게 구현하고 자동 QA까지 진행해줘.
-/game-studio:game-level-generator 3판에서 배합을 쓰지 않아도 깰 수 있는지 확인해줘. 레벨은 수정하지 마.
-/game-studio:game-production 이전 작업에서 이어서 첫 판의 안내 문구를 줄이고, 스킵과 재시작을 다시 검증해줘.
+/game-studio:game-production 도심 배송 경로를 계획하는 웹 게임을 만들어 줘. 두 경로 중 하나를 고르고 결과를 비교할 수 있게 해 줘.
+/game-studio:game-system-design 리듬 게임의 판정 기준을 바꾸고 기존 기획서와 검증 조건을 맞춰 줘.
+/game-studio:game-level-generator 주말마다 관람객이 몰리는 박물관 경영 시나리오를 세 가지 만들어 줘.
 ```
 
-#### 함께 쓰면 좋은 플러그인
+| 명령 | 작업 | 읽고 관리하는 문서 |
+|---|---|---|
+| [`/game-studio:game-brief`](plugins/game-studio/skills/game-brief/SKILL.md) | 핵심 행동, 재미 가설, 검증 범위 설정 | 브리프 |
+| [`/game-studio:game-system-design`](plugins/game-studio/skills/game-system-design/SKILL.md) | 규칙, 예외, 기술 설계, 인수 조건 정의 | 브리프와 시스템 |
+| [`/game-studio:game-worldbuilding`](plugins/game-studio/skills/game-worldbuilding/SKILL.md) | 세계관·표현 기준과 상황별 피드백 설계 | 브리프와 세계관 |
+| [`/game-studio:game-level-generator`](plugins/game-studio/skills/game-level-generator/SKILL.md) | 코스·분기·웨이브·성장 구간 등 콘텐츠 생성과 검증 | 시스템과 콘텐츠 |
+| [`/game-studio:game-automated-qa`](plugins/game-studio/skills/game-automated-qa/SKILL.md) | 규칙·진행·저장·화면 회귀 검사 | 시스템과 QA |
+| [`/game-studio:game-production`](plugins/game-studio/skills/game-production/SKILL.md) | 단계 선택, 구현·빌드·검증과 이어하기 | 브리프, 진행 기록과 수행 단계의 문서 |
 
-[공통 지침](plugins/game-studio/workflow.md)과 여섯 스킬에서 단계별 활용법을 안내합니다. 두 플러그인은 선택 사항이며 Game Studio만 설치해도 사용할 수 있습니다.
+#### 작업 중 동기화
 
-- **[Atomic Decomposition](#atomic-decomposition)** (`atomic-decomposition@groot-claude-market`) — 세계관·규칙·데이터·검증 조건을 결정 단위로 기록하고 변경 영향을 추적합니다. 예를 들어 `/atomic-decomposition:atomic-decomposition docs/game/system.md`로 시스템 설계서를 분해합니다.
-- **[EGM](https://github.com/google/elephant-goldfish-model) (Elephant-Goldfish Model)** (`egm@egm`) — 아이디어 탐색, 설계 초안 작성과 독립 검토, 문서와 구현 대조에 활용합니다. 설계 검토가 필요할 때 사용자가 `/egm:egm-review docs/game/system.md`처럼 직접 실행합니다.
+- **기존 자료를 우선합니다.** 한 문서가 여러 역할을 맡아도 됩니다. 기본 위치는 `docs/game/`이며 `sync.json`이 문서 경로와 마지막으로 검토한 내용을 식별하는 해시를 보관합니다. 현황 확인이나 읽기 전용 검토에서는 파일을 만들지 않습니다.
+- **[Atomic Decomposition](#atomic-decomposition)은 필수 의존성입니다.** [Claude Code의 의존성 설정](https://code.claude.com/docs/en/plugins/dependencies)으로 설치 시 같은 마켓에서 함께 가져옵니다. 에이전트는 기존 결정 저장소를 찾아 사용하며, 저장소가 없으면 초기화합니다. 사용자 요청과 에이전트 판단으로 결정이 달라지면 관련 문서와 Atom을 함께 개정합니다. 같은 결정은 재사용합니다. 사용자가 자동 저장을 허용한 범위를 따르며 필요한 승인이 남으면 미완료로 표시합니다.
+- **완료 전 검사합니다.** [공통 지침](plugins/game-studio/workflow.md)에 따라 에이전트가 내용과 실제 동작을 대조하고, 검사 도구가 작성 누락·이전 버전 참조·검토 후 변경을 찾습니다. Claude Code에서는 해당 스킬의 종료 훅이 현재 세션에 남은 동기화 작업을 한 번 더 확인합니다. 중단된 작업은 다음 실행에서 재검토합니다.
+- **[EGM](https://github.com/google/elephant-goldfish-model)은 선택 사항입니다.** 사용자가 `/egm:egm-review docs/game/system.md` 등으로 시작한 검토의 결과를 반영할 수 있습니다.
+
+#### 이전 버전에서 업데이트
+
+등록된 마켓에 새 버전이 반영되면 터미널에서 `claude plugin update game-studio@groot-claude-market`을 실행하고 Claude Code에서 `/reload-plugins`로 다시 불러옵니다. 비필수 통신을 차단한 환경 등에서 의존성 설치가 보류되면 `/plugin install atomic-decomposition@groot-claude-market`으로 설치한 뒤 두 플러그인이 모두 활성화됐는지 확인하세요.
 
 #### 로컬 실행과 검증
 
-입력에 따른 결과가 일정하고 상태 수가 유한한 퍼즐에서는 [해법 검사 도구](plugins/game-studio/scripts/verify-level.md)를 선택적으로 사용할 수 있습니다. 이 도구는 Node.js 20 이상에서 추가 패키지 없이 실행됩니다.
+문서 검사에는 Node.js 20 이상이 필요합니다. 추가 패키지 없이 실행됩니다. 유한하고 결정적인 규칙에는 [선택형 도달 가능성 검사](plugins/game-studio/scripts/verify-level.md)도 사용할 수 있습니다.
 
-로컬 변경을 설치 전에 확인하려면 대상 게임 폴더에서 아래 경로를 실제 플러그인 경로로 바꿔 실행합니다.
+로컬 개발 중에는 두 플러그인을 함께 불러옵니다. 아래 경로를 실제 경로로 바꾸고 게임 프로젝트에서 실행하세요.
 
 ```bash
-claude --plugin-dir /path/to/GrootClaudeMarket/plugins/game-studio
+claude --plugin-dir /path/to/GrootClaudeMarket/plugins/atomic-decomposition --plugin-dir /path/to/GrootClaudeMarket/plugins/game-studio
 ```
 
-저장소 루트에서 `claude plugin validate --strict ./plugins/game-studio`로 플러그인을 확인하고 `node --test plugins/game-studio/tests/*.test.mjs`로 해법 검사 도구를 테스트할 수 있습니다.
+마켓플레이스 저장소에서 다음 명령으로 검증합니다.
+
+```bash
+claude plugin validate --strict .
+claude plugin validate --strict plugins/game-studio
+node --test plugins/game-studio/tests/*.test.mjs
+```
 
 ## 사용 방법
 
@@ -133,7 +141,7 @@ GrootClaudeMarket/
 │   └── game-studio/              # 게임 제작 플러그인
 │       ├── skills/               # 단계별 스킬 5종과 전체 제작 스킬
 │       ├── workflow.md           # 공통 판단 기준과 단계별 산출물
-│       ├── scripts/              # 유한 퍼즐 해법·우회 검사 도구
+│       ├── scripts/              # 문서 동기화와 도달 가능성 검사 도구
 │       └── tests/                # 검사 도구 테스트
 ├── CLAUDE.md
 └── README.md

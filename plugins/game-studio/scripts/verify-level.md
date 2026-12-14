@@ -1,4 +1,4 @@
-# 유한 퍼즐의 목표 행동 검사
+# 선택 도구 · 유한한 상태에서 목표 행동 검사
 
 가능한 입력을 빠짐없이 열거할 수 있고 같은 상태와 입력에서 같은 결과가 나오는 게임에 사용한다. **한 입력이 한 수**인 경우 너비 우선 탐색으로 최소 입력 수를 구한다. 기존 게임에 같은 기능이 있으면 그 검사를 먼저 쓴다.
 
@@ -8,23 +8,18 @@ Node.js 20 이상에서 외부 패키지 없이 사용한다. 아래는 프로�
 
 ```js
 import { pathToFileURL } from "node:url";
-import { createBoard, legalMoves, applyMove, isComplete } from "./kernel.mjs";
-import { mission } from "./fixture.mjs";
+import { initialState, choices, transition, reachedGoal } from "./rules.mjs";
+import { scenario } from "./fixture.mjs";
 const { verifyMechanic } = await import(pathToFileURL(process.argv[2]));
 
 const model = {
-  initial: createBoard(mission),
-  // 이 예시는 수 제한이 없고 moves가 기록용 통계인 경우다.
-  key: ({ moves, ...board }) => JSON.stringify(board),
-  actions: state => legalMoves(mission, state),
-  step: (state, input) => {
-    const { ok, board, events } = applyMove(mission, state, input);
-    if (!ok) throw new Error("legalMoves와 applyMove의 판정 불일치");
-    return { state: board, events };
-  },
-  goal: state => isComplete(mission, state),
+  initial: initialState(scenario),
+  key: state => JSON.stringify(state),
+  actions: state => choices(scenario, state),
+  step: (state, input) => transition(scenario, state, input),
+  goal: state => reachedGoal(scenario, state),
 };
-const isTarget = (before, input, result) => result.events.includes("mixed:O");
+const isTarget = (before, input, result) => result.events.includes("route-opened");
 const check = verifyMechanic(model, isTarget, { maxStates: 50_000 });
 console.log(JSON.stringify(check));
 ```
