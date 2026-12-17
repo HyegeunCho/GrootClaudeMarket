@@ -1,0 +1,9 @@
+{
+  "name": "creative-thinking",
+  "version": "1.0.0",
+  "description": "낯선 분야의 원리에서 새 아이디어를 찾고 여러 관점에서 가정과 반례를 검토하는 스킬 2종",
+  "skills": ["./skills/"],
+  "author": {
+    "name": "Groot"
+  }
+}

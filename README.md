@@ -10,6 +10,7 @@
 | `workflow-documenter` | 작업 워크플로우를 마크다운으로 문서화 | skills, agents |
 | `atomic-decomposition` | 기획·구현 의도를 Layer(L0~L4)와 Atom(1문서 1결정) 단위로 분해하여 문서화하고 책으로 엮음 | skills, commands |
 | `game-studio` | 게임 기획·영상과 이미지 기반 제작·구현·QA를 진행하며 문서와 결정 기록을 동기화하는 스킬 7종 | skills |
+| `creative-thinking` | 새 아이디어 발상과 다양한 관점에서의 가설 검토 | skills |
 
 ### clean-architecture-ddd
 
@@ -108,6 +109,24 @@ claude plugin validate --strict plugins/game-studio
 node --test plugins/game-studio/tests/*.test.mjs
 ```
 
+### creative-thinking
+
+Gemini의 발상과 관점 검토 기능을 참고해 GameStudio에서 작성한 한국어 스킬을 제품, 서비스, 업무 방식, 콘텐츠 등에도 쓸 수 있도록 확장했습니다. Gemini 연결이나 다른 플러그인 없이 두 스킬을 각각 사용할 수 있습니다.
+
+| 스킬 | 사용 시점 | 결과 |
+|---|---|---|
+| [`/creative-thinking:generate-fresh-ideas`](plugins/creative-thinking/skills/generate-fresh-ideas/SKILL.md) | 익숙한 해법에서 벗어나고 싶을 때 | 서로 다른 세 분야에서 얻은 대안, 비교 근거와 추천안, 작게 시험할 방법 |
+| [`/creative-thinking:get-more-perspectives`](plugins/creative-thinking/skills/get-more-perspectives/SKILL.md) | 기획안의 맹점을 찾거나 피드백을 검토할 때 | 네 가지 이상 관점의 반론, 상충하는 근거를 확인할 실험과 판단을 바꿀 기준 |
+
+같은 대화에서 발상과 검토를 이어 가거나, 이미 정리한 안을 관점 검토 스킬에 바로 전달할 수 있습니다.
+
+```text
+/creative-thinking:generate-fresh-ideas 회의를 늘리지 않고 교대 근무자의 인수인계 누락을 줄일 방법을 제안해 줘.
+/creative-thinking:get-more-perspectives 방금 추천한 방법을 야간 근무자와 신규 입사자 관점도 포함해 검토하고, 한 팀에서 시험할 방법을 알려 줘.
+```
+
+게임 기획에서는 첫 15초의 조작과 결과를 비교하고, 재미 가설을 검토할 때 실제 플레이 기록과 예상 반응을 구분합니다.
+
 ## 사용 방법
 
 ### 1. 마켓플레이스 추가
@@ -124,6 +143,7 @@ node --test plugins/game-studio/tests/*.test.mjs
 /plugin install workflow-documenter@groot-claude-market
 /plugin install atomic-decomposition@groot-claude-market
 /plugin install game-studio@groot-claude-market
+/plugin install creative-thinking@groot-claude-market
 ```
 
 ### 3. 설치된 플러그인 확인
@@ -149,6 +169,10 @@ GrootClaudeMarket/
 │   │   ├── skills/
 │   │   ├── commands/
 │   │   └── book/                 # 책 만들기 도구 (Node 스크립트, 지침, 테스트)
+│   ├── creative-thinking/        # 아이디어 발상과 관점 검토 플러그인
+│   │   └── skills/
+│   │       ├── generate-fresh-ideas/
+│   │       └── get-more-perspectives/
 │   └── game-studio/              # 게임 제작 플러그인
 │       ├── skills/               # 단계별 스킬 6종과 전체 제작 스킬
 │       ├── workflow.md           # 공통 판단 기준과 단계별 산출물

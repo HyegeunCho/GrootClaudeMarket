@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "개인용 Claude Code 플러그인 마켓플레이스",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "pluginRoot": "./plugins"
   },
   "plugins": [
@@ -36,6 +36,13 @@
       "description": "게임 기획, 영상·이미지 기반 리소스와 연출 제작, 구현·레벨 생성·자동 QA를 진행하고 문서를 Atomic Decomposition의 결정 기록과 동기화하는 스킬 7종",
       "category": "skill",
       "keywords": ["game-development", "game-design", "worldbuilding", "visual-reference", "game-art", "vfx", "level-generation", "automated-qa", "prototyping"]
+    },
+    {
+      "name": "creative-thinking",
+      "source": "./plugins/creative-thinking",
+      "description": "낯선 분야의 원리에서 새 아이디어를 찾고 여러 관점에서 가정과 반례를 검토하는 스킬 2종",
+      "category": "skill",
+      "keywords": ["creative-thinking", "ideation", "brainstorming", "perspectives", "decision-making"]
     }
   ]
 }
