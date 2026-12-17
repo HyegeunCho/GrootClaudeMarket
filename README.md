@@ -9,7 +9,7 @@
 | `clean-architecture-ddd` | 클린 아키텍처와 DDD 기반 Feature 구현 지침 | skills, commands |
 | `workflow-documenter` | 작업 워크플로우를 마크다운으로 문서화 | skills, agents |
 | `atomic-decomposition` | 기획·구현 의도를 Layer(L0~L4)와 Atom(1문서 1결정) 단위로 분해하여 문서화하고 책으로 엮음 | skills, commands |
-| `game-studio` | 게임 기획·영상과 이미지 기반 제작·구현·QA를 진행하며 문서와 결정 기록을 동기화하는 스킬 7종 | skills |
+| `game-studio` | 게임 기획·영상과 이미지 기반 제작·구현·조작감 개선·밸런스 시뮬레이션·QA를 진행하며 문서와 결정 기록을 동기화하는 스킬 9종 | skills |
 | `creative-thinking` | 새 아이디어 발상과 다양한 관점에서의 가설 검토 | skills |
 
 ### clean-architecture-ddd
@@ -52,7 +52,7 @@
 
 ### game-studio
 
-**v1.1.1**에서는 아이디어, 플레이 영상, 스크린샷이나 콘셉트 이미지로 시작할 수 있습니다. 게임 프로젝트 폴더에서 Claude Code를 열고 원하는 작업을 요청하세요. 필요한 문서를 먼저 읽고, 없는 문서는 에이전트가 생성하고 채웁니다. 개별 스킬에서도 같은 절차를 적용합니다.
+**v1.2.0**에서는 아이디어, 플레이 영상, 스크린샷이나 콘셉트 이미지로 시작할 수 있습니다. 게임 프로젝트 폴더에서 Claude Code를 열고 원하는 작업을 요청하세요. 필요한 문서를 먼저 읽고, 없는 문서는 에이전트가 생성하고 채웁니다. 개별 스킬에서도 같은 절차를 적용합니다.
 
 ```text
 /game-studio:game-production 도심 배송 경로를 계획하는 웹 게임을 만들어 줘. 두 경로 중 하나를 고르고 결과를 비교할 수 있게 해 줘.
@@ -60,6 +60,8 @@
 /game-studio:game-visual-reference captures/scene.mp4의 4~6초를 참고해 이미지를 만들고 화면 전환을 구현해 줘. 영상 레퍼런스 품질 개선은 3회 진행해 줘.
 /game-studio:game-system-design 리듬 게임의 판정 기준을 바꾸고 기존 기획서와 검증 조건을 맞춰 줘.
 /game-studio:game-level-generator 주말마다 관람객이 몰리는 박물관 경영 시나리오를 세 가지 만들어 줘.
+/game-studio:game-feel 합성이 끝나는 순간을 더 분명하게 보여 줘. 끌기를 취소했을 때는 성공 효과가 나오지 않는지도 확인해 줘.
+/game-studio:game-balance-simulation 같은 시드로 절약과 즉시 구매 전략의 첫 확장까지 걸린 일수를 비교해 줘. 가격은 바꾸지 마.
 ```
 
 | 명령 | 작업 | 읽고 관리하는 문서 |
@@ -69,8 +71,18 @@
 | [`/game-studio:game-worldbuilding`](plugins/game-studio/skills/game-worldbuilding/SKILL.md) | 세계관·표현 기준과 상황별 피드백 설계 | 브리프와 세계관 |
 | [`/game-studio:game-visual-reference`](plugins/game-studio/skills/game-visual-reference/SKILL.md) | 장면 분석, 리소스 생성, 연출 구현과 비교 | 브리프와 영상·이미지 기반 제작 문서 |
 | [`/game-studio:game-level-generator`](plugins/game-studio/skills/game-level-generator/SKILL.md) | 코스·분기·웨이브·성장 구간 등 콘텐츠 생성과 검증 | 시스템과 콘텐츠 |
+| [`/game-studio:game-feel`](plugins/game-studio/skills/game-feel/SKILL.md) | 입력 반응, 타격감, 이동·보상 연출과 중단 처리 개선 | 시스템과 조작감 |
+| [`/game-studio:game-balance-simulation`](plugins/game-studio/skills/game-balance-simulation/SKILL.md) | 전략·시드별 난이도와 경제·성장 비교, 변경안 검증 | 시스템과 밸런스 |
 | [`/game-studio:game-automated-qa`](plugins/game-studio/skills/game-automated-qa/SKILL.md) | 규칙·진행·저장·화면 회귀 검사 | 시스템과 QA |
 | [`/game-studio:game-production`](plugins/game-studio/skills/game-production/SKILL.md) | 단계 선택, 구현·빌드·검증과 이어하기 | 브리프, 진행 기록과 수행 단계의 문서 |
+
+#### 조작감과 밸런스를 함께 검증하기
+
+`/game-studio:game-production 추월할 때 속도감이 느껴지는 레이싱 게임을 만들어 줘. 방치와 적극적인 추월로 첫 강화까지 걸리는 경주 수도 비교해 줘.`처럼 요청하면 두 단계를 함께 사용합니다. 각 단계는 단독 실행할 수도 있습니다.
+
+- `game-feel`은 첫 반응과 판정, 다음 입력이 가능한 시점을 구분하고 정상·중단 상황을 실제 조작으로 비교합니다. 영상 기준이 있으면 장면과 개선 횟수를 공유합니다. 기본 문서는 `docs/game/feel.md`입니다.
+- `game-balance-simulation`은 실제 규칙으로 같은 시드의 전략을 비교하고 목표에 도달하지 못한 판도 기록합니다. 프로젝트의 테스트 환경이나 [선택형 반복 실행 도구](plugins/game-studio/scripts/simulate-balance.md)를 사용합니다. 기본 문서는 `docs/game/balance.md`입니다.
+- 판정이나 조작 기회가 바뀌면 관련 실험을 다시 실행합니다. 자동 QA는 대표 입력과 반례 시드를 받아 빌드에서 재현합니다. 실제 플레이어의 선호와 재미는 별도로 확인합니다.
 
 #### 영상·이미지로 제작하기
 
@@ -174,9 +186,9 @@ GrootClaudeMarket/
 │   │       ├── generate-fresh-ideas/
 │   │       └── get-more-perspectives/
 │   └── game-studio/              # 게임 제작 플러그인
-│       ├── skills/               # 단계별 스킬 6종과 전체 제작 스킬
+│       ├── skills/               # 단계별 스킬 8종과 전체 제작 스킬
 │       ├── workflow.md           # 공통 판단 기준과 단계별 산출물
-│       ├── scripts/              # 문서 동기화와 도달 가능성 검사 도구
+│       ├── scripts/              # 문서 동기화, 도달 가능성 검사와 밸런스 시뮬레이션 도구
 │       └── tests/                # 검사 도구 테스트
 ├── CLAUDE.md
 └── README.md

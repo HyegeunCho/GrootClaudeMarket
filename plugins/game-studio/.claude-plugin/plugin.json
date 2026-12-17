@@ -1,7 +1,7 @@
 {
   "name": "game-studio",
-  "version": "1.1.1",
-  "description": "게임 기획, 영상·이미지 기반 리소스와 연출 제작, 구현·레벨 생성·자동 QA를 진행하고 문서를 Atomic Decomposition의 결정 기록과 동기화하는 스킬 7종",
+  "version": "1.2.0",
+  "description": "게임 기획부터 영상·이미지 기반 제작, 구현·레벨 생성, 조작감 개선, 밸런스 시뮬레이션과 자동 QA까지 진행하고 문서를 Atomic Decomposition의 결정 기록과 동기화하는 스킬 9종",
   "dependencies": ["atomic-decomposition"],
   "skills": ["./skills/"],
   "author": {

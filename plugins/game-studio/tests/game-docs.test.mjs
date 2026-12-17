@@ -140,6 +140,61 @@ test('개별 스킬에서 기록한 개선 회차와 채택본을 통합 제작�
   assert.ok(run(['check']).ok);
 });
 
+for (const [stage, role] of [['game-feel', 'feel'], ['game-balance-simulation', 'balance']]) {
+  test(stage + ' 단독 준비와 기존 문서 재사용, 진행 중인 세션 확인', t => {
+    const { cwd, run, write, read, atom } = project(t);
+    const plan = run(['plan', stage]);
+    assert.deepEqual(plan.required, ['system', role]);
+    assert.deepEqual(plan.missing, ['docs/game/system.md', 'docs/game/' + role + '.md']);
+    assert.deepEqual(fs.readdirSync(cwd), []);
+    const existing = 'docs/' + stage + '.md';
+    write(existing, note());
+    atom(rule);
+    const { documents, created } = run(['prepare', stage, '--session', 'new']);
+    assert.deepEqual(created, [documents.system]);
+    assert.equal(documents[role], existing);
+    assert.equal(read(existing), note());
+    const stop = () => run(['stop'], { input: { session_id: 'new' } });
+    assert.equal(stop().decision, 'block');
+    write(documents.system, note());
+    run(['sync', 'system', role]);
+    assert.equal(stop(), '');
+    assert.ok(run(['check']).ok);
+  });
+}
+
+test('기존 제작에 조작감과 밸런스를 연결하고 관련 검토만 다시 연다', t => {
+  const { run, write, read, atom } = project(t);
+  const original = ['game-production', 'game-visual-reference', 'game-level-generator', 'game-automated-qa'];
+  const base = run(['prepare', ...original]).documents;
+  atom(rule);
+  for (const file of Object.values(base)) write(file, note());
+  run(['sync', ...Object.keys(base)]);
+  const before = read(index);
+  const args = [...original, 'game-feel', 'game-balance-simulation'];
+  assert.deepEqual(run(['plan', ...args]).missing, ['docs/game/feel.md', 'docs/game/balance.md']);
+  assert.equal(read(index), before);
+  const { documents, created } = run(['prepare', ...args]);
+  assert.deepEqual(created, [documents.feel, documents.balance]);
+  for (const file of Object.values(base)) assert.equal(read(file), note());
+  for (const file of created) write(file, note());
+  run(['sync', 'feel', 'balance'], { fail: true });
+  run(['sync', 'feel', 'balance', 'qa', 'production']);
+  for (const [source, affected] of [
+    ['reference', ['feel', 'production', 'qa', 'reference']],
+    ['levels', ['balance', 'levels', 'production', 'qa']],
+    ['feel', ['feel', 'production', 'qa']],
+    ['balance', ['balance', 'production', 'qa']],
+  ]) {
+    write(documents[source], note(rule, source + ' 변경'));
+    const report = run(['check'], { fail: true });
+    assert.deepEqual(Object.keys(report.changes).sort(), affected);
+    run(['sync', ...affected]);
+  }
+  assert.deepEqual(run(['prepare', ...args]).created, []);
+  assert.ok(run(['check']).ok);
+});
+
 test('빈 프로젝트에서 필요한 문서만 만들고 재실행해도 수작업 내용을 유지한다', t => {
   const { cwd, run, read, write, atom } = project(t);
   const args = ['game-worldbuilding'];
@@ -323,14 +378,14 @@ test('프로젝트 밖 경로·심볼릭 링크·잘못된 기존 기록을 거�
 test('상위 문서가 변경되면 관련 작업만 다시 확인하고 무관한 문서는 보존한다', t => {
   const { atom, run, write, read } = project(t);
   const files = run(['prepare', ...Object.keys(stages)]).documents;
-  assert.equal(Object.keys(files).length, 7);
+  assert.equal(Object.keys(files).length, 9);
   atom(rule);
   for (const file of Object.values(files)) write(file, note());
   run(['sync', ...Object.keys(files)]);
   write(files.system, note(rule, '에이전트가 판정 시각의 설명을 보완했다.'));
   const stale = run(['check'], { fail: true });
-  assert.deepEqual(Object.keys(stale.changes).sort(), ['levels', 'production', 'qa', 'reference', 'system']);
-  run(['sync', 'system', 'qa', 'levels', 'reference', 'production']);
+  assert.deepEqual(Object.keys(stale.changes).sort(), ['balance', 'feel', 'levels', 'production', 'qa', 'reference', 'system']);
+  run(['sync', 'system', 'qa', 'levels', 'reference', 'feel', 'balance', 'production']);
   assert.equal(read(files.world), note());
   assert.ok(run(['check']).ok);
 });

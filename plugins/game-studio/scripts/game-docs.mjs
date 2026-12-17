@@ -7,8 +7,10 @@ import { openAtomic } from './atomic-links.mjs';
 const upstream = {
   brief: [], world: ['brief'], system: ['brief'], levels: ['system'],
   reference: ['brief', 'world', 'system'],
-  qa: ['system', 'levels', 'reference'],
-  production: ['brief', 'world', 'system', 'levels', 'reference', 'qa'],
+  feel: ['brief', 'world', 'system', 'reference'],
+  balance: ['brief', 'system', 'levels'],
+  qa: ['system', 'levels', 'reference', 'feel', 'balance'],
+  production: ['brief', 'world', 'system', 'levels', 'reference', 'feel', 'balance', 'qa'],
 };
 
 function review(root, documents, role, snapshot) {
