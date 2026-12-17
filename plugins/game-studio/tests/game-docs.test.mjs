@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { stages } from '../scripts/document-store.mjs';
 
@@ -55,7 +56,7 @@ function project(t) {
 const rule = 'timing_judgment_v1';
 const note = (id = rule, body = '입력당 한 번만 판정한다.') => '# 기준\n' + body + '\n**현재 Atom** [[' + id + ']]\n';
 
-test('여섯 직접 호출 경로와 Stop 검사, 마켓 의존성', () => {
+test('모든 스킬의 직접 호출 경로와 Stop 검사, 마켓 의존성', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(plugin, '.claude-plugin/plugin.json')));
   assert.ok(manifest.dependencies.includes('atomic-decomposition'));
   assert.deepEqual(fs.readdirSync(path.join(plugin, 'skills')).sort(), Object.keys(stages).sort());
@@ -66,6 +67,77 @@ test('여섯 직접 호출 경로와 Stop 검사, 마켓 의존성', () => {
     assert.match(md, /Atomic Decomposition \(필수\)/);
     assert.match(md, /EGM \(선택\)/);
   }
+});
+
+test('영상·이미지 단계는 브리프와 참조 문서만 준비하고 기존 명세를 재사용한다', t => {
+  const { cwd, run, read, write, atom } = project(t);
+  const stage = 'game-visual-reference';
+  const plan = run(['plan', stage]);
+  assert.deepEqual(plan.required, ['brief', 'reference']);
+  assert.deepEqual(plan.missing, ['docs/game/brief.md', 'docs/game/reference.md']);
+  assert.deepEqual(fs.readdirSync(cwd), []);
+  const art = 'docs/visual-reference.md';
+  const spec = note(rule, '화면 전환 중에도 현재 위치를 식별할 수 있다.');
+  write(art, spec);
+  atom(rule);
+  const result = run(['prepare', stage, '--session', 'capture']);
+  assert.deepEqual(result.created, ['docs/game/brief.md']);
+  assert.equal(result.documents.reference, art);
+  assert.equal(read(art), spec);
+  const stop = () => run(['stop'], { input: { session_id: 'capture' } });
+  assert.equal(stop().decision, 'block');
+  write(result.documents.brief, note());
+  run(['sync', 'brief', 'reference']);
+  assert.equal(stop(), '');
+  assert.ok(run(['check']).ok);
+});
+
+test('기존 제작 기록에 참조 단계를 추가하고 장면 개정 시 QA와 진행 기록을 재검토한다', t => {
+  const { run, read, write, atom } = project(t);
+  const base = ['game-production', 'game-system-design', 'game-automated-qa'];
+  const docs = run(['prepare', ...base]).documents;
+  atom(rule);
+  for (const file of Object.values(docs)) write(file, note());
+  run(['sync', ...Object.keys(docs)]);
+  const before = read(index);
+  const args = [...base, 'game-visual-reference'];
+  assert.deepEqual(run(['plan', ...args]).missing, ['docs/game/reference.md']);
+  assert.equal(read(index), before);
+  const { documents, created } = run(['prepare', ...args]);
+  assert.deepEqual(created, [documents.reference]);
+  assert.match(run(['check'], { fail: true }).errors.reference, /작성/);
+  write(documents.reference, note(rule, '전환이 시작되면 배경이 어두워진다.'));
+  run(['sync', 'reference', 'qa', 'production']);
+  write(documents.reference, note(rule, '전환 중에도 전경의 명도를 유지한다.'));
+  const stale = run(['check'], { fail: true });
+  assert.deepEqual(stale.changes, {
+    reference: [documents.reference], qa: [documents.reference], production: [documents.reference],
+  });
+  run(['sync', 'reference', 'qa', 'production']);
+  assert.ok(run(['check']).ok);
+});
+
+test('개별 스킬에서 기록한 개선 회차와 채택본을 통합 제작과 QA 재개 시 보존한다', t => {
+  const { run, write, read, atom } = project(t);
+  const stage = 'game-visual-reference';
+  const { brief, reference } = run(['prepare', stage, '--doc', 'reference=art/spec.md']).documents;
+  atom(rule);
+  write(brief, note());
+  const progress = note(rule, '화면 전환 / 지정 4회 / 사용 2회 / 첫 결과 채택 / 2회 검증 중');
+  write(reference, progress);
+  run(['sync', 'brief', 'reference']);
+  const args = ['game-production', stage, 'game-automated-qa'];
+  const { documents, created } = run(['prepare', ...args, '--session', 'resume']);
+  assert.equal(documents.reference, 'art/spec.md');
+  assert.equal(read(reference), progress);
+  for (const file of created) write(file, note());
+  const stale = run(['check'], { fail: true });
+  assert.deepEqual(stale.changes.reference, [documents.system]);
+  run(['sync', 'system', 'reference', 'qa', 'production']);
+  run(['prepare', 'game-automated-qa', '--session', 'verify']);
+  run(['sync', 'system', 'qa']);
+  assert.equal(read(reference), progress);
+  assert.ok(run(['check']).ok);
 });
 
 test('빈 프로젝트에서 필요한 문서만 만들고 재실행해도 수작업 내용을 유지한다', t => {
@@ -160,6 +232,50 @@ test('에이전트가 새 데이터로 바꾸면 영향받은 문서만 재검�
   assert.ok(run(['check']).ok);
 });
 
+test('같은 경로의 미디어 교체와 삭제를 원본 바이트 기준으로 검출한다', t => {
+  const { run, file, read, write, atom } = project(t);
+  const { brief, reference } = run(['prepare', 'game-visual-reference']).documents;
+  atom(rule);
+  write(brief, note());
+  const clip = 'art/전환 장면.mp4';
+  const bytes = Buffer.alloc(600_000, 0xff);
+  write(clip, bytes);
+  write('art/icon.png', Buffer.from([13, 10]));
+  write(reference, note() + '**참조 미디어** `' + clip + '` `art/icon.png`\n');
+  run(['sync', 'brief', 'reference']);
+  const before = read(index);
+  const hashes = JSON.parse(before).documents.reference.review.files;
+  assert.equal(hashes[clip], createHash('sha256').update(bytes).digest('hex'));
+  bytes[bytes.length - 1] = 0xfe; // UTF-8로 읽으면 두 바이트 모두 같은 대체 문자다.
+  write(clip, bytes);
+  write('art/icon.png', Buffer.from([10]));
+  assert.deepEqual(run(['check'], { fail: true }).changes, { reference: [clip, 'art/icon.png'] });
+  run(['sync', 'brief'], { fail: true });
+  assert.equal(read(index), before);
+  run(['sync', 'reference']);
+  assert.ok(run(['check']).ok);
+  fs.unlinkSync(file(clip));
+  assert.match(run(['check'], { fail: true }).errors.reference, /전환 장면/);
+});
+
+test('미디어만 적은 빈 문서와 잘못된 미디어 참조는 동기화하지 않는다', t => {
+  const { run, write, atom, file } = project(t);
+  const { brief, reference } = run(['prepare', 'game-visual-reference']).documents;
+  atom(rule);
+  write(brief, note());
+  write('icon.png', 'sample');
+  fs.symlinkSync(file('icon.png'), file('link.png'));
+  const invalid = (body, error) => {
+    write(reference, body);
+    assert.match(run(['sync', 'brief', 'reference'], { fail: true }).errors.reference, error);
+  };
+  invalid('**현재 Atom** [[' + rule + ']]\n**참조 미디어** `icon.png`', /작성/);
+  invalid(note() + '**참조 미디어** icon.png', /백틱/);
+  invalid(note() + '**참조 미디어** `../icon.png`', /상대 경로/);
+  invalid(note() + '**참조 미디어** `link.png`', /링크/);
+  invalid(note() + '**참조 미디어** `icon.png`\n**참조 파일** `icon.png`', /하나로만/);
+});
+
 test('누락된 분해 기록, 파괴적인 본문 변경, 오래된 선행 결정을 검출한다', t => {
   const { file, write, atom, run } = project(t);
   const child = 'input_feedback_v1';
@@ -207,14 +323,14 @@ test('프로젝트 밖 경로·심볼릭 링크·잘못된 기존 기록을 거�
 test('상위 문서가 변경되면 관련 작업만 다시 확인하고 무관한 문서는 보존한다', t => {
   const { atom, run, write, read } = project(t);
   const files = run(['prepare', ...Object.keys(stages)]).documents;
-  assert.equal(Object.keys(files).length, 6);
+  assert.equal(Object.keys(files).length, 7);
   atom(rule);
   for (const file of Object.values(files)) write(file, note());
   run(['sync', ...Object.keys(files)]);
   write(files.system, note(rule, '에이전트가 판정 시각의 설명을 보완했다.'));
   const stale = run(['check'], { fail: true });
-  assert.deepEqual(Object.keys(stale.changes).sort(), ['levels', 'production', 'qa', 'system']);
-  run(['sync', 'system', 'qa', 'levels', 'production']);
+  assert.deepEqual(Object.keys(stale.changes).sort(), ['levels', 'production', 'qa', 'reference', 'system']);
+  run(['sync', 'system', 'qa', 'levels', 'reference', 'production']);
   assert.equal(read(files.world), note());
   assert.ok(run(['check']).ok);
 });

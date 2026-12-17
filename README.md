@@ -9,7 +9,7 @@
 | `clean-architecture-ddd` | 클린 아키텍처와 DDD 기반 Feature 구현 지침 | skills, commands |
 | `workflow-documenter` | 작업 워크플로우를 마크다운으로 문서화 | skills, agents |
 | `atomic-decomposition` | 기획·구현 의도를 Layer(L0~L4)와 Atom(1문서 1결정) 단위로 분해하여 문서화하고 책으로 엮음 | skills, commands |
-| `game-studio` | 게임 기획·구현·QA를 진행하며 문서와 결정 기록을 동기화하는 스킬 6종 | skills |
+| `game-studio` | 게임 기획·영상과 이미지 기반 제작·구현·QA를 진행하며 문서와 결정 기록을 동기화하는 스킬 7종 | skills |
 
 ### clean-architecture-ddd
 
@@ -51,10 +51,12 @@
 
 ### game-studio
 
-**v1.0.1**에서는 게임 아이디어만으로 시작할 수 있습니다. 게임 프로젝트 폴더에서 Claude Code를 열고 원하는 작업을 요청하세요. 필요한 문서를 먼저 읽고, 없는 문서는 에이전트가 생성하고 채웁니다. 개별 스킬에서도 같은 절차를 적용합니다.
+**v1.1.1**에서는 아이디어, 플레이 영상, 스크린샷이나 콘셉트 이미지로 시작할 수 있습니다. 게임 프로젝트 폴더에서 Claude Code를 열고 원하는 작업을 요청하세요. 필요한 문서를 먼저 읽고, 없는 문서는 에이전트가 생성하고 채웁니다. 개별 스킬에서도 같은 절차를 적용합니다.
 
 ```text
 /game-studio:game-production 도심 배송 경로를 계획하는 웹 게임을 만들어 줘. 두 경로 중 하나를 고르고 결과를 비교할 수 있게 해 줘.
+/game-studio:game-visual-reference 첨부한 스크린샷에서 필요한 이미지와 UI 상태를 분석만 해 줘.
+/game-studio:game-visual-reference captures/scene.mp4의 4~6초를 참고해 이미지를 만들고 화면 전환을 구현해 줘. 영상 레퍼런스 품질 개선은 3회 진행해 줘.
 /game-studio:game-system-design 리듬 게임의 판정 기준을 바꾸고 기존 기획서와 검증 조건을 맞춰 줘.
 /game-studio:game-level-generator 주말마다 관람객이 몰리는 박물관 경영 시나리오를 세 가지 만들어 줘.
 ```
@@ -64,9 +66,18 @@
 | [`/game-studio:game-brief`](plugins/game-studio/skills/game-brief/SKILL.md) | 핵심 행동, 재미 가설, 검증 범위 설정 | 브리프 |
 | [`/game-studio:game-system-design`](plugins/game-studio/skills/game-system-design/SKILL.md) | 규칙, 예외, 기술 설계, 인수 조건 정의 | 브리프와 시스템 |
 | [`/game-studio:game-worldbuilding`](plugins/game-studio/skills/game-worldbuilding/SKILL.md) | 세계관·표현 기준과 상황별 피드백 설계 | 브리프와 세계관 |
+| [`/game-studio:game-visual-reference`](plugins/game-studio/skills/game-visual-reference/SKILL.md) | 장면 분석, 리소스 생성, 연출 구현과 비교 | 브리프와 영상·이미지 기반 제작 문서 |
 | [`/game-studio:game-level-generator`](plugins/game-studio/skills/game-level-generator/SKILL.md) | 코스·분기·웨이브·성장 구간 등 콘텐츠 생성과 검증 | 시스템과 콘텐츠 |
 | [`/game-studio:game-automated-qa`](plugins/game-studio/skills/game-automated-qa/SKILL.md) | 규칙·진행·저장·화면 회귀 검사 | 시스템과 QA |
 | [`/game-studio:game-production`](plugins/game-studio/skills/game-production/SKILL.md) | 단계 선택, 구현·빌드·검증과 이어하기 | 브리프, 진행 기록과 수행 단계의 문서 |
+
+#### 영상·이미지로 제작하기
+
+전체 게임을 요청할 때 `game-production`에 자료를 함께 주면 필요한 단계에 `game-visual-reference`를 포함합니다. 한 장면만 다듬을 때는 직접 호출할 수 있습니다. 분석·비교만 요청하면 파일을 만들지 않습니다.
+
+최초 제작과 첫 비교 후 [품질 개선](plugins/game-studio/skills/game-visual-reference/references/comparison.md)은 **요청 전체에서 최대 2회** 진행합니다. 목표를 충족하면 일찍 끝낼 수 있습니다. “영상 레퍼런스 개선 4회”처럼 횟수를 지정하면 해당 횟수만큼 진행합니다. 0회는 최초 결과와 비교까지만 수행합니다. 제작·QA·이어하기에서 횟수를 공유하며, 변경 구간과 가려질 수 있는 중요한 단서를 중심으로 재검사합니다.
+
+제작 시 [장면의 관찰 근거](plugins/game-studio/skills/game-visual-reference/references/analysis.md), [리소스 규격과 생성 결과](plugins/game-studio/skills/game-visual-reference/references/assets.md), [연출 시간표와 비교 결과](plugins/game-studio/skills/game-visual-reference/references/motion.md)를 기본적으로 `docs/game/reference.md`에 기록합니다. 프로젝트 내부의 원본·채택 파일을 **참조 미디어**로 연결하면 같은 경로의 내용이 바뀌어도 재검토 대상으로 표시합니다. 영상 열람과 이미지 생성은 실행 환경이 지원하는 도구를 사용하며, 접근하지 못한 구간과 미제작 리소스는 구분해 보고합니다.
 
 #### 작업 중 동기화
 
@@ -139,7 +150,7 @@ GrootClaudeMarket/
 │   │   ├── commands/
 │   │   └── book/                 # 책 만들기 도구 (Node 스크립트, 지침, 테스트)
 │   └── game-studio/              # 게임 제작 플러그인
-│       ├── skills/               # 단계별 스킬 5종과 전체 제작 스킬
+│       ├── skills/               # 단계별 스킬 6종과 전체 제작 스킬
 │       ├── workflow.md           # 공통 판단 기준과 단계별 산출물
 │       ├── scripts/              # 문서 동기화와 도달 가능성 검사 도구
 │       └── tests/                # 검사 도구 테스트

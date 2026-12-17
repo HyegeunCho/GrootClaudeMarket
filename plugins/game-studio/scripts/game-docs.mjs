@@ -1,12 +1,14 @@
 // 게임 프로젝트 루트에서 실행한다. plan, check, stop은 파일을 쓰지 않는다.
 import fs from 'node:fs';
 import { parseArgs, isDeepStrictEqual } from 'node:util';
-import { digest, indexFile, load, prepare, read, resolveFile, save } from './document-store.mjs';
+import { digest, indexFile, load, mediaDigest, prepare, read, resolveFile, save } from './document-store.mjs';
 import { openAtomic } from './atomic-links.mjs';
 
 const upstream = {
   brief: [], world: ['brief'], system: ['brief'], levels: ['system'],
-  qa: ['system', 'levels'], production: ['brief', 'world', 'system', 'levels', 'qa'],
+  reference: ['brief', 'world', 'system'],
+  qa: ['system', 'levels', 'reference'],
+  production: ['brief', 'world', 'system', 'levels', 'reference', 'qa'],
 };
 
 function review(root, documents, role, snapshot) {
@@ -14,7 +16,7 @@ function review(root, documents, role, snapshot) {
   const text = read(root, path);
   const lines = text.split('\n');
   const links = lines.filter(s => s.startsWith('**현재 Atom**'));
-  const content = lines.filter(line => !/^(#|<!--|\*\*(현재 Atom|참조 파일)\*\*)/.test(line)).join('').trim();
+  const content = lines.filter(line => !/^(#|<!--|\*\*(현재 Atom|참조 파일|참조 미디어)\*\*)/.test(line)).join('').trim();
   if (!content || text.includes('[작성 필요]')) throw new Error('작성하지 않은 문서 또는 항목');
   if (!links.length) throw new Error('**현재 Atom** 근거 누락');
   const names = [];
@@ -29,17 +31,25 @@ function review(root, documents, role, snapshot) {
     }
   }
   const files = Object.create(null);
+  const media = new Set();
   for (const parent of upstream[role]) {
     const file = documents[parent]?.path;
     if (file && file !== path) files[file] = digest(read(root, file));
   }
-  for (const line of lines.filter(s => s.startsWith('**참조 파일**'))) {
+  for (const line of lines) {
+    const label = line.match(/^\*\*(참조 파일|참조 미디어)\*\*/)?.[1];
+    if (!label) continue;
     const sources = [...line.matchAll(/`([^`]+)`/g)].map(m => m[1]);
-    if (!sources.length) throw new Error('참조 파일 경로를 백틱으로 감싸세요.');
+    if (!sources.length) throw new Error(label + ' 경로를 백틱으로 감싸세요.');
     for (const file of sources) {
       if (file === indexFile || file === path) throw new Error('문서의 자기 참조: ' + file);
-      files[file] = digest(read(root, file));
+      if (label === '참조 미디어') media.add(file);
+      else files[file] = digest(read(root, file));
     }
+  }
+  for (const file of media) {
+    if (Object.hasOwn(files, file)) throw new Error('텍스트와 미디어 중 하나로만 참조하세요: ' + file);
+    files[file] = mediaDigest(root, file);
   }
   return { text: digest(text), atoms: snapshot(names, documents[role].review?.atoms), files };
 }

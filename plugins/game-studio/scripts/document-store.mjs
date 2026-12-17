@@ -8,6 +8,7 @@ export const indexFile = 'docs/game/sync.json';
 export const stages = {
   'game-brief': ['brief'],
   'game-worldbuilding': ['brief', 'world'],
+  'game-visual-reference': ['brief', 'reference'],
   'game-system-design': ['brief', 'system'],
   'game-level-generator': ['system', 'levels'],
   'game-automated-qa': ['system', 'qa'],
@@ -17,6 +18,7 @@ export const stages = {
 const templates = {
   brief: ['제작 브리프', '대상과 핵심 행동', '재미 가설과 관찰 방법', '범위와 제외 사항'],
   world: ['세계관과 표현', '핵심 정서와 일관성 기준', '표현 예시와 금지 사례', '상황별 피드백과 진행'],
+  reference: ['영상·이미지 기반 제작', '장면별 관찰과 플레이 의도', '리소스 규격과 제작 결과', '연출 순서와 구현 조건', '전체·영역별 비교와 개선 횟수, 남은 차이'],
   system: ['시스템 설계', '규칙과 입력 전후 상태', '예외와 복귀', '데이터와 인수 조건'],
   levels: ['콘텐츠 설계', '경험 목표와 제약', '콘텐츠 구성과 데이터 경로', '난이도와 장르별 검증'],
   qa: ['게임 QA', '환경과 검증 범위', '기대와 관측, 재현 입력', '미실행과 남은 위험'],
@@ -26,6 +28,7 @@ const templates = {
 const alternatives = {
   brief: ['docs/brief.md', 'docs/game-brief.md', 'docs/game-design.md'],
   world: ['docs/world.md', 'docs/worldbuilding.md', 'docs/style-guide.md'],
+  reference: ['docs/visual-reference.md', 'docs/game-reference.md'],
   system: ['docs/system.md', 'docs/game-spec.md', 'docs/system-design.md'],
   levels: ['docs/levels.md', 'docs/content-design.md', 'docs/level-design.md'],
   qa: ['docs/qa.md', 'docs/game-qa.md'],
@@ -48,10 +51,28 @@ export function resolveFile(root, file) {
   return current;
 }
 
-export function read(root, file) {
+function regularFile(root, file) {
   const target = resolveFile(root, file);
   if (!fs.statSync(target).isFile()) throw new Error('파일이 아닙니다: ' + file);
-  return fs.readFileSync(target, 'utf8').replace(/\r\n/g, '\n');
+  return target;
+}
+
+export function read(root, file) {
+  return fs.readFileSync(regularFile(root, file), 'utf8').replace(/\r\n/g, '\n');
+}
+
+// 영상 전체를 메모리에 올리거나 텍스트로 변환하지 않고 원본 바이트를 비교한다.
+export function mediaDigest(root, file) {
+  const hash = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(256 * 1024);
+  const fd = fs.openSync(regularFile(root, file), 'r');
+  try {
+    let size;
+    while ((size = fs.readSync(fd, buffer)) > 0) hash.update(buffer.subarray(0, size));
+    return hash.digest('hex');
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 const ignored = new Set(['.git', 'node_modules', 'Library', 'Temp', 'Logs', 'bin', 'obj',
