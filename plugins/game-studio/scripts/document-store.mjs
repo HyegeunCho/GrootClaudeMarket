@@ -13,6 +13,7 @@ export const stages = {
   'game-level-generator': ['system', 'levels'],
   'game-feel': ['system', 'feel'],
   'game-balance-simulation': ['system', 'balance'],
+  'game-playtest-agent': ['playtest'],
   'game-automated-qa': ['system', 'qa'],
   'game-production': ['brief', 'production'],
 };
@@ -25,6 +26,7 @@ const templates = {
   levels: ['콘텐츠 설계', '경험 목표와 제약', '콘텐츠 구성과 데이터 경로', '난이도와 장르별 검증'],
   feel: ['조작감과 피드백', '입력·사건과 전달할 단서', '판정·반응·다음 입력 시간표', '전후 비교와 중단·복귀 검사'],
   balance: ['밸런스 시뮬레이션', '비교 질문과 목표 지표', '규칙·전략·시드와 실행 한도', '결과 분포와 반례, 채택 근거'],
+  playtest: ['AI 플레이 테스트', '빌드·플레이어·사전 정보와 실행 한도', '화면별 관찰·예상·입력과 실제 결과', '정체와 복구·비교 한계·사람에게 확인할 사항'],
   qa: ['게임 QA', '환경과 검증 범위', '기대와 관측, 재현 입력', '미실행과 남은 위험'],
   production: ['제작 현황', '목표와 진행 단계', '산출물과 검증 결과', '변경 영향과 다음 작업'],
 };
@@ -37,6 +39,7 @@ const alternatives = {
   levels: ['docs/levels.md', 'docs/content-design.md', 'docs/level-design.md'],
   feel: ['docs/feel.md', 'docs/game-feel.md'],
   balance: ['docs/balance.md', 'docs/game-balance.md', 'docs/balance-simulation.md', 'docs/game-balance-simulation.md'],
+  playtest: ['docs/playtest.md', 'docs/game-playtest-agent.md'],
   qa: ['docs/qa.md', 'docs/game-qa.md'],
   production: ['docs/production.md', 'docs/game-production.md'],
 };

@@ -9,8 +9,9 @@ const upstream = {
   reference: ['brief', 'world', 'system'],
   feel: ['brief', 'world', 'system', 'reference'],
   balance: ['brief', 'system', 'levels'],
+  playtest: ['brief', 'system', 'levels', 'reference', 'feel', 'balance'],
   qa: ['system', 'levels', 'reference', 'feel', 'balance'],
-  production: ['brief', 'world', 'system', 'levels', 'reference', 'feel', 'balance', 'qa'],
+  production: ['brief', 'world', 'system', 'levels', 'reference', 'feel', 'balance', 'qa', 'playtest'],
 };
 
 function review(root, documents, role, snapshot) {

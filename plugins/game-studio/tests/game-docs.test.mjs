@@ -378,14 +378,14 @@ test('프로젝트 밖 경로·심볼릭 링크·잘못된 기존 기록을 거�
 test('상위 문서가 변경되면 관련 작업만 다시 확인하고 무관한 문서는 보존한다', t => {
   const { atom, run, write, read } = project(t);
   const files = run(['prepare', ...Object.keys(stages)]).documents;
-  assert.equal(Object.keys(files).length, 9);
+  assert.equal(Object.keys(files).length, 10);
   atom(rule);
   for (const file of Object.values(files)) write(file, note());
   run(['sync', ...Object.keys(files)]);
   write(files.system, note(rule, '에이전트가 판정 시각의 설명을 보완했다.'));
   const stale = run(['check'], { fail: true });
-  assert.deepEqual(Object.keys(stale.changes).sort(), ['balance', 'feel', 'levels', 'production', 'qa', 'reference', 'system']);
-  run(['sync', 'system', 'qa', 'levels', 'reference', 'feel', 'balance', 'production']);
+  assert.deepEqual(Object.keys(stale.changes).sort(), ['balance', 'feel', 'levels', 'playtest', 'production', 'qa', 'reference', 'system']);
+  run(['sync', 'system', 'qa', 'levels', 'reference', 'feel', 'balance', 'playtest', 'production']);
   assert.equal(read(files.world), note());
   assert.ok(run(['check']).ok);
 });
@@ -410,4 +410,26 @@ test('유효한 링크와 함께 잘못 쓴 링크가 있어도 자동으로 통
   atom(rule);
   write(files.brief, note().trim() + ' [[malformed]]\n');
   assert.match(run(['sync', 'brief'], { fail: true }).errors.brief, /Atom 이름/);
+});
+
+test('독립 AI 플레이 문서와 기존 QA 분리, 통합 제작 시 관련 문서만 재검토', t => {
+  const { cwd, atom, run, read, write } = project(t);
+  const stage = 'game-playtest-agent';
+  assert.deepEqual(run(['plan', stage]).required, ['playtest']);
+  assert.deepEqual(fs.readdirSync(cwd), []);
+  atom(rule);
+  const existing = 'docs/game-playtest-agent.md';
+  write(existing, note());
+  const first = run(['prepare', stage, '--session', 'player']);
+  assert.equal(first.documents.playtest, existing);
+  assert.deepEqual(first.created, []);
+  run(['sync', 'playtest']);
+  const { documents } = run(['prepare', 'game-production', 'game-automated-qa']);
+  for (const role of ['brief', 'production', 'system', 'qa']) write(documents[role], note());
+  run(['sync', ...Object.keys(documents)]);
+  write(existing, note(rule, '초심자 시행의 화면과 입력을 대조했다.'));
+  assert.deepEqual(Object.keys(run(['check'], { fail: true }).changes).sort(), ['playtest', 'production']);
+  run(['sync', 'playtest', 'production']);
+  assert.equal(read(documents.qa), note());
+  assert.ok(run(['check']).ok);
 });

@@ -9,7 +9,7 @@
 | `clean-architecture-ddd` | 클린 아키텍처와 DDD 기반 Feature 구현 지침 | skills, commands |
 | `workflow-documenter` | 작업 워크플로우를 마크다운으로 문서화 | skills, agents |
 | `atomic-decomposition` | 기획·구현 의도를 Layer(L0~L4)와 Atom(1문서 1결정) 단위로 분해하여 문서화하고 책으로 엮음 | skills, commands |
-| `game-studio` | 게임 기획·영상과 이미지 기반 제작·구현·조작감 개선·밸런스 시뮬레이션·QA를 진행하며 문서와 결정 기록을 동기화하는 스킬 9종 | skills |
+| `game-studio` | 게임 기획·영상과 이미지 기반 제작·구현·조작감 개선·밸런스 시뮬레이션·QA·AI 플레이 테스트를 진행하며 문서와 결정 기록을 동기화하는 스킬 10종 | skills |
 | `creative-thinking` | 새 아이디어 발상과 다양한 관점에서의 가설 검토 | skills |
 
 ### clean-architecture-ddd
@@ -52,7 +52,7 @@
 
 ### game-studio
 
-**v1.2.0**에서는 아이디어, 플레이 영상, 스크린샷이나 콘셉트 이미지로 시작할 수 있습니다. 게임 프로젝트 폴더에서 Claude Code를 열고 원하는 작업을 요청하세요. 필요한 문서를 먼저 읽고, 없는 문서는 에이전트가 생성하고 채웁니다. 개별 스킬에서도 같은 절차를 적용합니다.
+**v1.3.0**에서는 아이디어, 플레이 영상, 스크린샷이나 콘셉트 이미지로 시작할 수 있습니다. 게임 프로젝트 폴더에서 Claude Code를 열고 원하는 작업을 요청하세요. 필요한 문서를 먼저 읽고, 없는 문서는 에이전트가 생성하고 채웁니다. 개별 스킬에서도 같은 절차를 적용합니다.
 
 ```text
 /game-studio:game-production 도심 배송 경로를 계획하는 웹 게임을 만들어 줘. 두 경로 중 하나를 고르고 결과를 비교할 수 있게 해 줘.
@@ -61,6 +61,7 @@
 /game-studio:game-system-design 리듬 게임의 판정 기준을 바꾸고 기존 기획서와 검증 조건을 맞춰 줘.
 /game-studio:game-level-generator 주말마다 관람객이 몰리는 박물관 경영 시나리오를 세 가지 만들어 줘.
 /game-studio:game-feel 합성이 끝나는 순간을 더 분명하게 보여 줘. 끌기를 취소했을 때는 성공 효과가 나오지 않는지도 확인해 줘.
+/game-studio:game-playtest-agent dist/index.html을 초심자와 숙련자로 각각 플레이하고 첫 선택과 실수 복구를 비교해 줘. 게임은 수정하지 마.
 /game-studio:game-balance-simulation 같은 시드로 절약과 즉시 구매 전략의 첫 확장까지 걸린 일수를 비교해 줘. 가격은 바꾸지 마.
 ```
 
@@ -73,8 +74,15 @@
 | [`/game-studio:game-level-generator`](plugins/game-studio/skills/game-level-generator/SKILL.md) | 코스·분기·웨이브·성장 구간 등 콘텐츠 생성과 검증 | 시스템과 콘텐츠 |
 | [`/game-studio:game-feel`](plugins/game-studio/skills/game-feel/SKILL.md) | 입력 반응, 타격감, 이동·보상 연출과 중단 처리 개선 | 시스템과 조작감 |
 | [`/game-studio:game-balance-simulation`](plugins/game-studio/skills/game-balance-simulation/SKILL.md) | 전략·시드별 난이도와 경제·성장 비교, 변경안 검증 | 시스템과 밸런스 |
+| [`/game-studio:game-playtest-agent`](plugins/game-studio/skills/game-playtest-agent/SKILL.md) | 화면을 보고 다음 입력을 선택하는 AI 플레이어의 탐색과 비교 | 요청 시 AI 플레이 테스트 기록 |
 | [`/game-studio:game-automated-qa`](plugins/game-studio/skills/game-automated-qa/SKILL.md) | 규칙·진행·저장·화면 회귀 검사 | 시스템과 QA |
 | [`/game-studio:game-production`](plugins/game-studio/skills/game-production/SKILL.md) | 단계 선택, 구현·빌드·검증과 이어하기 | 브리프, 진행 기록과 수행 단계의 문서 |
+
+#### 실제 빌드를 AI 플레이어로 탐색하기
+
+`game-playtest-agent`는 초심자, 캐주얼, 숙련자, 최적화, 탐색, 실수 복구, 방치 관점으로 플레이합니다. 에이전트가 입력마다 실제 화면을 보고 다음 행동을 선택합니다. 단일 HTML에는 Chrome과 Playwright를 쓰는 [로컬 실행기](plugins/game-studio/scripts/game-playtest.md)를 제공합니다. 포털과 별도 모델 로그인 없이 실행할 수 있습니다. 다른 플랫폼은 해당 환경의 조작 도구가 필요합니다.
+
+기본 시행은 초심자 한 판, 최대 10회 조작과 180초입니다. 독립 실행에서는 원본을 유지하고 화면과 입력 기록을 근거로 결과를 답합니다. 문서화나 통합 제작 시에는 `docs/game/playtest.md`에 정리합니다. 사람의 선호와 실제 기기 반응 속도는 별도로 평가하세요.
 
 #### 조작감과 밸런스를 함께 검증하기
 
@@ -186,9 +194,9 @@ GrootClaudeMarket/
 │   │       ├── generate-fresh-ideas/
 │   │       └── get-more-perspectives/
 │   └── game-studio/              # 게임 제작 플러그인
-│       ├── skills/               # 단계별 스킬 8종과 전체 제작 스킬
+│       ├── skills/               # 단계별 스킬 9종과 전체 제작 스킬
 │       ├── workflow.md           # 공통 판단 기준과 단계별 산출물
-│       ├── scripts/              # 문서 동기화, 도달 가능성 검사와 밸런스 시뮬레이션 도구
+│       ├── scripts/              # 문서 동기화, 도달 가능성 검사, 밸런스 시뮬레이션과 AI 플레이 실행기
 │       └── tests/                # 검사 도구 테스트
 ├── CLAUDE.md
 └── README.md
