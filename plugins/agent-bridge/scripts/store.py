@@ -953,7 +953,10 @@ class Store:
                 """UPDATE jobs SET attempts=attempts+1,notify_after=?,error=NULL WHERE id=?""",
                 (self.now + NOTIFY_DELAY, job["id"]),
             )
-            return {"job": job["id"], "task": job["task"], "kind": job["kind"], **profile}
+            entry = {"job": job["id"], "task": job["task"], "kind": job["kind"], **profile}
+            if self.agent == "codex" and task["owner"] == GAMEOPS:
+                entry["owner"] = GAMEOPS
+            return entry
         return None
 
     def delivery_error(self, job_id, message):

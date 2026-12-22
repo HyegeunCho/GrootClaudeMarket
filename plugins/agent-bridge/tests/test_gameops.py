@@ -296,6 +296,14 @@ class GameOps(unittest.TestCase):
             self.tool("codex", "claim_task", job_id=review["id"])
 
     @unittest.skipIf(os.name == "nt", "POSIX fake executable")
+    def test_codex_defaults_isolate_gameops_from_startup_no_tools_instruction(self):
+        self.run_codex("analysis", None)
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake executable")
+    def test_codex_default_implementation_has_its_own_writable_thread(self):
+        self.run_codex("implement", None)
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake executable")
     def test_codex_explicit_model_uses_ephemeral_thread_and_read_only_schema(self):
         self.run_codex("analysis", "high")
 
@@ -323,8 +331,9 @@ class GameOps(unittest.TestCase):
         log = self.tmp / "commands.jsonl"
         store = self.store("codex")
         store.run("update_chat", nonce=store.run("chat")["nonce"], session="dedicated", phase="ready")
-        task = self.request(to="codex", kind=kind, model="test-model", effort=effort)
-        with patch.dict(os.environ, FAKE_ACCOUNT="chatgpt", FAKE_JOB=kind, DESKTOP_LOG=str(log)):
+        profile = {"model": "test-model", "effort": effort} if effort else {}
+        task = self.request(to="codex", kind=kind, **profile)
+        with patch.dict(os.environ, FAKE_ACCOUNT="chatgpt", FAKE_JOB=kind, FAKE_GAMEOPS="1", DESKTOP_LOG=str(log)):
             dispatch(store, binary, session="dedicated")
         context = self.sender("get_context", task_id=task["id"])
         commands = dict(map(json.loads, log.read_text().splitlines()))
@@ -338,8 +347,8 @@ class GameOps(unittest.TestCase):
             self.assertEqual(context["state"], "blocked")
             return
         self.assertEqual(context["state"], "done")
-        self.assertEqual(commands["turn/start"]["model"], "test-model")
-        self.assertEqual(commands["turn/start"]["effort"], effort)
+        turn = commands["turn/start"]
+        self.assertEqual({k: turn[k] for k in ("model", "effort") if k in turn}, profile)
         if kind == "implement":
             self.assertEqual(json.loads(self.output.read_text()), {"value": 42})
         else:

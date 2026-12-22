@@ -342,6 +342,10 @@ def codex_once(store, entry, executable, session=None):
     server = AppServer(executable, store.root)
     try:
         server.initialize()
+        # Resuming can retain the startup turn's no-tools instruction. GameOps needs file
+        # access even with a default model, and each request has its own input scope.
+        if entry.get("owner") == GAMEOPS:
+            session = None
         # Per-turn options can persist on a resumed thread. Isolate each explicitly selected job.
         profile = {key: entry[key] for key in ("model", "effort") if key in entry}
         if not profile:

@@ -207,6 +207,8 @@ Codex가 최초 담당자라면 `request_task`의 `model`과 `effort` 중 필요
 
 GameOps가 별도 등록한 작업 폴더에서만 사용합니다. 이 폴더에는 승인한 입력 자료와 결과만 둡니다. 각 앱의 접근 허용 범위를 검토하고, 구독 사용과 구현 쓰기 범위를 먼저 확인합니다. GameOps는 수신기나 전용 채팅을 만들지 않습니다.
 
+Codex 수신기는 GameOps 업무마다 일회용 App Server 스레드를 엽니다. 모델과 추론 강도가 기본값일 때도 준비 대화의 도구 제한이나 다른 업무의 문맥을 이어받지 않습니다.
+
 ```sh
 echo '{}' | python3 -I -B "$BRIDGE" call gameops list_agents - --project "$PROJECT"
 ```

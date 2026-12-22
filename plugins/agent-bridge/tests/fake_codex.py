@@ -45,7 +45,9 @@ for line in sys.stdin:
         if method == "thread/resume":
             assert params["threadId"] == "t" and "ephemeral" not in params and "cwd" not in params
         else:
-            assert params["ephemeral"] == ("DESKTOP_LOG" not in os.environ or "model" in params)
+            assert params["ephemeral"] == (
+                "DESKTOP_LOG" not in os.environ or "model" in params or "FAKE_GAMEOPS" in os.environ
+            )
         assert params["sandbox"] == ("workspace-write" if writer else "read-only")
         send(
             id=msg["id"],
