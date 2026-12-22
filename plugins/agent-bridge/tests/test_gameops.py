@@ -18,10 +18,14 @@ sys.path.insert(0, str(PLUGIN / "scripts"))
 from desktop import claude_hook, exclusive, hook, welcome
 from protocol import call
 from receivers import dispatch
-from store import AGENTS, ANSWER_LIMIT, Store, register
+from store import AGENTS, ANSWER_LIMIT, ART_LIMIT, SCREEN_LIMIT, Store, register
 
 SESSION = "79ee7d25-ca06-4ad7-93d5-bd4698a05827"
 BRIDGE = [sys.executable, "-I", "-B", str(PLUGIN / "scripts" / "bridge.py")]
+PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c02"
+    "0000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082"
+)
 
 
 class GameOps(unittest.TestCase):
@@ -197,6 +201,110 @@ class GameOps(unittest.TestCase):
         self.output.write_text("{}")
         self.assertEqual(self.complete(claim)["state"], "stale")
 
+    def media(self, *names):
+        return [self.client + "/" + name for name in ("input.md", *names)]
+
+    def test_art_write_permission_and_single_png_result(self):
+        files = self.media("result.png")
+        register(self.root, writable=False)
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            self.request(kind="implement", files=files)
+        register(self.root, writable=True)
+        image = self.output.with_suffix(".png")
+        image.write_bytes(PNG)
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.request(kind="implement", files=files)
+        image.unlink()
+        task = self.request(kind="implement", files=files)
+        with self.assertRaisesRegex(ValueError, "reused"):
+            self.request(kind="implement")
+        claim = self.claim(task)
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            self.complete(claim)
+        image.write_bytes(b"this is not a png")
+        with self.assertRaisesRegex(ValueError, "signature"):
+            self.complete(claim)
+        image.write_bytes(PNG)
+        with image.open("ab") as stream:
+            stream.truncate(ART_LIMIT + 1)
+        with self.assertRaisesRegex(ValueError, "size"):
+            self.complete(claim)
+        image.write_bytes(PNG)
+        self.assertEqual(self.complete(claim)["state"], "done")
+        self.assertEqual(self.request(kind="implement", files=files)["id"], task["id"])
+        self.assertTrue(self.sender("get_context", task_id=task["id"])["snapshot_matches"])
+        self.output.write_text("{}")
+        self.assertFalse(self.sender("get_context", task_id=task["id"])["snapshot_matches"])
+
+    def test_art_rejects_changed_input_and_unlisted_outputs(self):
+        files = self.media("result.png")
+        for invalid in (self.media("result.jpg"), list(reversed(files)), self.media("result.json", "result.png")):
+            with self.assertRaises(ValueError):
+                self.request(kind="implement", files=invalid)
+        claim = self.claim(self.request(kind="implement", files=files))
+        self.output.with_suffix(".png").write_bytes(PNG)
+        self.source.write_text("changed input")
+        self.assertEqual(self.complete(claim)["state"], "stale")
+
+    def test_art_rejects_linked_output(self):
+        claim = self.claim(self.request(kind="implement", files=self.media("result.png")))
+        existing = self.root / "existing.png"
+        existing.write_bytes(PNG)
+        os.link(existing, self.output.with_suffix(".png"))
+        self.assertEqual(self.complete(claim)["state"], "stale")
+
+    def test_screens_are_ordered_private_qa_inputs(self):
+        screen = self.source.with_name("screen-000.png")
+        files = self.media(screen.name)
+        for invalid in (files, self.media("screen-000.jpg"), self.media("screen-001.png"),
+                        list(reversed(files)), self.media("result.png")):
+            with self.assertRaises(ValueError):
+                self.request(kind="qa", files=invalid)
+        screen.write_bytes(b"invalid signature")
+        with self.assertRaisesRegex(ValueError, "signature"):
+            self.request(kind="qa", files=files)
+        screen.write_bytes(PNG)
+        for kind in ("analysis", "review", "implement"):
+            with self.assertRaises(ValueError):
+                self.request(kind=kind, files=files)
+        with screen.open("ab") as stream:
+            stream.truncate(SCREEN_LIMIT + 1)
+        with self.assertRaisesRegex(ValueError, "size"):
+            self.request(kind="qa", files=files)
+        screen.write_bytes(PNG)
+        linked = self.root / "linked.png"
+        os.link(screen, linked)
+        with self.assertRaises(ValueError):
+            self.request(kind="qa", files=files)
+        linked.unlink()
+        task = self.request(kind="qa", files=files)
+        claim = self.claim(task)
+        screen.write_bytes(PNG + b"changed")
+        self.assertEqual(self.complete(claim, answer="{}", evidence="checked")["state"], "stale")
+
+    def test_read_only_screens_limit_snapshot_and_retry(self):
+        register(self.root, writable=False)
+        names = [f"screen-{i:03}.png" for i in range(25)]
+        for name in names:
+            self.source.with_name(name).write_bytes(PNG)
+        with self.assertRaisesRegex(ValueError, "24"):
+            self.request(kind="qa", files=self.media(*names))
+        files = self.media(*names[:-1])
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            self.request(kind="qa", files=files)
+        self.source.with_name(names[-1]).unlink()
+        task = self.request(kind="qa", files=files)
+        self.assertEqual(self.request(kind="qa", files=files)["id"], task["id"])
+        done = self.complete(self.claim(task), answer='{"observed":24}', evidence="24 screenshots")
+        self.assertEqual(done["state"], "done")
+        final = self.sender("get_context", task_id=task["id"])
+        self.assertTrue(final["snapshot_matches"])
+        self.assertEqual(final["files"], files)
+        self.assertEqual(final["jobs"][0]["result"]["answer"], '{"observed":24}')
+        self.source.with_name(names[2]).write_bytes(PNG + b"modified")
+        with self.assertRaisesRegex(ValueError, "reused"):
+            self.request(kind="qa", files=files)
+
     def test_claude_ignores_model_and_effort_at_request_wakeup_and_completion(self):
         event = {"cwd": str(self.root), "session_id": SESSION}
         claude_hook(dict(event, hook_event_name="UserPromptSubmit", prompt="agent-bridge connect"))
@@ -324,7 +432,17 @@ class GameOps(unittest.TestCase):
         with patch.dict(os.environ, FAKE_REROUTE="yes"):
             self.run_codex("analysis", "high", rerouted=True)
 
-    def run_codex(self, kind, effort, rerouted=False):
+    @unittest.skipIf(os.name == "nt", "POSIX fake executable")
+    def test_codex_attaches_only_approved_qa_screens(self):
+        screens = [self.source.with_name(f"screen-{i:03}.png") for i in range(2)]
+        for screen in screens:
+            screen.write_bytes(PNG)
+        self.run_codex("qa", None, files=self.media(*(p.name for p in screens)))
+        log = dict(map(json.loads, (self.tmp / "commands.jsonl").read_text().splitlines()))
+        self.assertEqual(log["turn/start"]["input"][1:],
+                         [{"type": "localImage", "path": str(p)} for p in screens])
+
+    def run_codex(self, kind, effort, rerouted=False, **options):
         binary = self.tmp / "codex"
         binary.write_text("#!/usr/bin/env python3\n" + (PLUGIN / "tests/fake_codex.py").read_text())
         binary.chmod(0o700)
@@ -332,7 +450,7 @@ class GameOps(unittest.TestCase):
         store = self.store("codex")
         store.run("update_chat", nonce=store.run("chat")["nonce"], session="dedicated", phase="ready")
         profile = {"model": "test-model", "effort": effort} if effort else {}
-        task = self.request(to="codex", kind=kind, **profile)
+        task = self.request(to="codex", kind=kind, **profile, **options)
         with patch.dict(os.environ, FAKE_ACCOUNT="chatgpt", FAKE_JOB=kind, FAKE_GAMEOPS="1", DESKTOP_LOG=str(log)):
             dispatch(store, binary, session="dedicated")
         context = self.sender("get_context", task_id=task["id"])

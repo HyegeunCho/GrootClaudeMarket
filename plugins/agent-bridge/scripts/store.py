@@ -19,6 +19,9 @@ SENDER_TOOLS = frozenset((
     "wait_for_result", "cancel_task", "find_request",
 ))
 ANSWER_LIMIT = 256 * 1024
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SCREEN_LIMIT = 12 * 1024 * 1024
+ART_LIMIT = 18_000_000
 KINDS = ("implement", "review", "qa", "analysis")
 RESULTS = ("done", "changes_requested", "blocked")
 LEASE = 1800
@@ -239,15 +242,23 @@ def lock_key(name):
     return unicodedata.normalize("NFC", name).casefold()
 
 
-def snapshot(root, files):
+def snapshot(root, files, *, gameops=False):
     digest = hashlib.sha256()
-    for name in paths(root, files):
+    names = paths(root, files)
+    if gameops and names[-1].endswith(".png"):
+        # A media exchange may contain only its declared inputs and one optional output.
+        folder = (root / names[0]).parent
+        require(all(f.relative_to(root).as_posix() in names for f in folder.iterdir()),
+                "Unexpected file in GameOps media folder")
+    for name in names:
         path = root / name
         digest.update(name.encode() + b"\0")
         if not path.exists():
             digest.update(b"missing\0")
             continue
-        require(path.stat().st_size <= 32 * 1024 * 1024, "File larger than 32 MiB")
+        stat = path.stat()
+        require(not gameops or stat.st_nlink == 1, "Linked GameOps file")
+        require(stat.st_size <= 32 * 1024 * 1024, "File larger than 32 MiB")
         with path.open("rb") as source:
             h = hashlib.sha256()
             for chunk in iter(lambda: source.read(131072), b""):
@@ -256,10 +267,11 @@ def snapshot(root, files):
     return digest.hexdigest()
 
 
-def current_snapshot(root, files):
+def current_snapshot(root, task, *, source_only=False):
     # A renamed, inaccessible or replaced input invalidates the review without trapping its lease.
     try:
-        return snapshot(root, files)
+        files = task["files"][:1] if source_only else task["files"]
+        return snapshot(root, files, gameops=task["owner"] == GAMEOPS)
     except (OSError, ValueError, RuntimeError):
         return None
 
@@ -275,16 +287,32 @@ def check_json_object(value):
     require(isinstance(parsed, dict), "Expected a GameOps JSON object")
 
 
+def check_png(path, limit):
+    require(path.is_file() and not path.is_symlink(), "Expected a GameOps PNG file")
+    stat = path.stat()
+    require(stat.st_nlink == 1 and len(PNG_SIGNATURE) < stat.st_size <= limit,
+            "Linked or invalid GameOps PNG size")
+    with path.open("rb") as stream:
+        require(stream.read(len(PNG_SIGNATURE)) == PNG_SIGNATURE, "Invalid GameOps PNG signature")
+
+
 def gameops_input(root, client_id, kind, files):
     require(isinstance(client_id, str) and re.fullmatch("[a-f0-9]{32}", client_id), "Invalid client_id")
     source = client_id + "/input.md"
-    scope = [source]
+    inputs = [source]
+    if kind == "qa":
+        require(len(files) <= 25, "GameOps accepts at most 24 screenshots")
+        inputs.extend(f"{client_id}/screen-{i:03}.png" for i in range(len(files) - 1))
+    scope = inputs.copy()
     if kind == "implement":
-        scope.append(client_id + "/result.json")
+        output = client_id + "/result.png"
+        scope.append(output if files[-1] == output else client_id + "/result.json")
     require(files == scope, "Unexpected GameOps file scope")
     path = root / source
     require(path.is_file() and path.stat().st_nlink == 1, "Expected a private GameOps input.md")
-    return snapshot(root, [source])
+    for screen in inputs[1:]:
+        check_png(root / screen, SCREEN_LIMIT)
+    return snapshot(root, inputs, gameops=True)
 
 
 def codex_profiles(profiles):
@@ -579,7 +607,10 @@ class Store:
         require(
             isinstance(notify, list) and all(a in AGENTS for a in notify), "Invalid notification recipients"
         )
-        files = paths(self.root, files)
+        ordered = paths(self.root, files)
+        if self.agent == GAMEOPS and ordered[-1].endswith(".png"):
+            require(ordered == files, "GameOps media files must be in sequence")
+        files = ordered
         builder = to if kind == "implement" else self.agent
         eligible = {to, *(agent for agent, _ in checks)}
         if max_revisions:
@@ -607,7 +638,7 @@ class Store:
             input_snapshot = gameops_input(self.root, client_id, kind, files)
             # BEGIN IMMEDIATE makes the lookup and insert atomic across concurrent callers.
             rows = self.rows(
-                """SELECT t.id,t.request,o.input_snapshot,o.agent,o.kind,o.profiles
+                """SELECT t.id,t.request,t.files,o.input_snapshot,o.agent,o.kind,o.profiles
                    FROM request_options o JOIN tasks t ON t.id=o.task
                    WHERE o.client_id=? AND t.owner=?""",
                 client_id, GAMEOPS,
@@ -617,7 +648,7 @@ class Store:
                 key = previous.pop("id")
                 previous["profiles"] = codex_profiles(json.loads(previous["profiles"]))
                 require(
-                    previous == dict(request=request, input_snapshot=input_snapshot, agent=to,
+                    previous == dict(request=request, files=json.dumps(files), input_snapshot=input_snapshot, agent=to,
                                      kind=kind, profiles=profiles),
                     "client_id reused with different request data",
                 )
@@ -631,7 +662,8 @@ class Store:
             "Project is read-only. Implementation and automatic revisions are disabled.",
         )
         key = ident()
-        digest = snapshot(self.root, files)
+        digest = (input_snapshot if self.agent == GAMEOPS and kind != "implement"
+                  else snapshot(self.root, files, gameops=self.agent == GAMEOPS))
         self.db.execute(
             "INSERT INTO tasks VALUES(?,?,?,?,?,?,?,1,?,?,'running',?,?)",
             (
@@ -737,7 +769,7 @@ class Store:
             result = self.one("SELECT result FROM jobs WHERE id=?", job["id"])["result"]
             if result:
                 job["result"] = json.loads(result)
-        matches = task["snapshot"] == current_snapshot(self.root, task["files"])
+        matches = task["snapshot"] == current_snapshot(self.root, task)
         return {
             **status,
             "request": task["request"],
@@ -785,7 +817,7 @@ class Store:
         )
         require(self.available(task, job), "File reserved or writing disabled")
         if job["kind"] != "report":
-            if task["snapshot"] != current_snapshot(self.root, task["files"]):
+            if task["snapshot"] != current_snapshot(self.root, task):
                 self.finish(task, "stale")
                 return {"state": "stale", "task": task["id"]}
             self.db.executemany(
@@ -860,15 +892,18 @@ class Store:
         self.db.execute("UPDATE tasks SET updated=? WHERE id=?", (self.now, task["id"]))
         if role == "report":
             return self.get_status(task["id"])
-        current = current_snapshot(self.root, task["files"])
+        current = current_snapshot(self.root, task)
         if task["owner"] == GAMEOPS and role == "implement" and current:
             initial = self.one("SELECT input_snapshot FROM request_options WHERE task=?", task["id"])
-            if current_snapshot(self.root, task["files"][:1]) != initial["input_snapshot"]:
+            if current_snapshot(self.root, task, source_only=True) != initial["input_snapshot"]:
                 current = None
             elif status == "done":
                 output = self.root / task["files"][1]
                 require(output.is_file() and output.stat().st_nlink == 1, "Missing or linked GameOps result")
-                check_json_object(output.read_text(encoding="utf8"))
+                if output.name == "result.png":
+                    check_png(output, ART_LIMIT)
+                else:
+                    check_json_object(output.read_text(encoding="utf8"))
         self.export(
             task["id"],
             f"v{job['revision']}-{role}-{self.agent}-{job_id}.md",

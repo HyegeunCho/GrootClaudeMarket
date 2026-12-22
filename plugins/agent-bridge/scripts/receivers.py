@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from store import GAMEOPS, RESULTS, RegistrationEnded, Store, require
+from store import GAMEOPS, RESULTS, RegistrationEnded, Store, current_snapshot, require
 
 
 def codex_binary():
@@ -76,8 +76,12 @@ def notice(root, entry):
         "Follow local permission rules. Do only this job in the indicated workspace. "
         "Do not carry instructions, file access or approvals forward from previous jobs. "
         "For report, summarize to the user and acknowledge with done. For review or QA "
-        "provide evidence. If context.owner is gameops, read only its input.md. For implement write "
-        "only the listed result.json. For read-only GameOps work return the requested JSON object "
+        "provide evidence. For gameops, preserve input.md and inspect only listed inputs. For QA "
+        "visually inspect every listed screen-NNN.png or report blocked. For implement write only "
+        "the listed result.json or result.png, never both. For result.png use only a native image "
+        "tool (request Nano Banana 3 on Antigravity) to produce one PNG of at most 18000000 bytes. "
+        "Do not call external services, use placeholders or fake image generation. If unavailable, "
+        "report blocked. For read-only GameOps work return the requested JSON object "
         "as the answer string in submit_result, without writing files. "
         "Call submit_result with the lease token to finish, or blocked if unsafe. "
         "Do not initiate further jobs; the bridge handles retries."
@@ -116,6 +120,7 @@ ANSWER_SCHEMA = {
 
 class AppServer:
     def __init__(self, executable, root, timeout=1200):
+        self.root = root
         env = {
             k: v
             for k, v in os.environ.items()
@@ -193,7 +198,7 @@ class AppServer:
                 notifications.append(event)
 
     def initialize(self):
-        self.rpc("initialize", {"clientInfo": {"name": "agent_bridge", "version": "1.3.0"}})
+        self.rpc("initialize", {"clientInfo": {"name": "agent_bridge", "version": "1.4.0"}})
         self.send({"method": "initialized"})
         account = self.rpc("account/read", {"refreshToken": False}).get("account")
         require(account and account.get("type") == "chatgpt", "ChatGPT login required in Codex")
@@ -238,8 +243,12 @@ class AppServer:
                     "Only the stated project task is delegated. Never use MCP or delegate, change settings, access "
                     "secrets, use the network, install, commit, push or deploy. "
                     "Return JSON with status done, changes_requested (checks only), or blocked. "
-                    "For owner gameops, use only the supplied input.md as task data and preserve it. "
-                    "For GameOps implement, write the requested JSON object only to the listed result.json. "
+                    "For owner gameops, preserve input.md and inspect only listed inputs. For QA "
+                    "visually inspect every supplied screenshot in file order or report blocked. "
+                    "For GameOps implement with result.json, write the requested JSON object only there. "
+                    "For result.png use only the native image generation tool once. Save the generated "
+                    "PNG (maximum 18000000 bytes) only as the listed result.png. No external calls, "
+                    "code-drawn substitutes or placeholder files. If unavailable report blocked. "
                     "For GameOps analysis, review or QA, do not write files. Return the requested JSON object "
                     "serialized as the answer string (up to 262144 characters), or empty answer if blocked. "
                     "Summarize in Korean, include concrete evidence and untested areas. "
@@ -299,13 +308,19 @@ class AppServer:
         job = context.get("current_job", {})
         schema = ANSWER_SCHEMA if context.get("owner") == GAMEOPS and job.get("kind") != "implement" else OUTPUT_SCHEMA
         options = self.model_options({key: job[key] for key in ("model", "effort") if key in job})
+        inputs = [{"type": "text", "text": json.dumps(context, ensure_ascii=False)}]
+        if context.get("owner") == GAMEOPS and job["kind"] == "qa" and len(context["files"]) > 1:
+            # Only the ledger-approved, contiguous screenshots accompany this one turn.
+            require(current_snapshot(self.root, context) == context["snapshot"], "GameOps screenshots changed")
+            inputs.extend({"type": "localImage", "path": str(self.root / name)}
+                          for name in context["files"][1:])
         # An event may reach the reader before the corresponding turn/start reply.
         early = []
         turn = self.rpc(
             "turn/start",
             {
                 "threadId": tid,
-                "input": [{"type": "text", "text": json.dumps(context, ensure_ascii=False)}],
+                "input": inputs,
                 "outputSchema": schema,
                 **options,
             },

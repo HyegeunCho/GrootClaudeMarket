@@ -1,6 +1,6 @@
 # Agent Bridge
 
-**1.3.0**에서는 한 컴퓨터에 세 앱의 플러그인을 한 번씩 설치하고 여러 프로젝트의 요청과 결과를 동시에 처리합니다. 프로젝트마다 별도 수신함, 작업 이력, 쓰기 정책과 전용 대화를 사용합니다. Codex는 ChatGPT 로그인, Claude는 Desktop의 로컬 Code 세션, Antigravity는 App의 Sidecar를 사용합니다. GameOps나 별도 API 키가 필요 없습니다. Python 3.9 이상 표준 라이브러리로 동작합니다.
+**1.4.0**에서는 한 컴퓨터에 세 앱의 플러그인을 한 번씩 설치하고 여러 프로젝트의 요청과 결과를 동시에 처리합니다. 프로젝트마다 별도 수신함, 작업 이력, 쓰기 정책과 전용 대화를 사용합니다. Codex는 ChatGPT 로그인, Claude는 Desktop의 로컬 Code 세션, Antigravity는 App의 Sidecar를 사용합니다. GameOps나 별도 API 키가 필요 없습니다. Python 3.9 이상 표준 라이브러리로 동작합니다.
 
 Claude Desktop에서만 구독으로 로그인했다면 `--desktop --claude-native`로 프로젝트를 등록하고 각 폴더의 전용 Code 세션에서 `agent-bridge connect`를 한 번 보냅니다. 기존 `--auto` 등록에도 이 연결 문구를 사용할 수 있습니다. 연결과 업무 처리에 구독 사용량이 발생할 수 있습니다. 빈 수신함은 로컬에서 확인합니다.
 
@@ -8,7 +8,7 @@ Claude Desktop에서만 구독으로 로그인했다면 `--desktop --claude-nati
 
 ## 설치
 
-**1.3.0으로 전환할 때는 먼저 기존 수신기를 중지하고 세 앱을 모두 업데이트한 후 다시 시작하세요.** 구버전 수신기는 새 요청을 가져가도 모델 지정이나 GameOps 응답 형식을 처리할 수 없습니다. GameOps는 `list_agents.gameops_protocol`과 대상 앱의 최근 `worker` 항목에 표시된 `gameops_protocol`을 함께 확인합니다. MCP와 훅 등 모든 프로세스의 버전을 보장하지는 않습니다.
+**1.4.0으로 전환할 때는 먼저 진행 중인 업무를 마치고 기존 수신기를 중지한 뒤 세 앱을 모두 업데이트하고 다시 시작하세요.** 1.3.0의 텍스트 요청과 `gameops_protocol: 1`은 유지됩니다. 원화 생성과 화면 QA에는 1.4.0 이상이 필요합니다. GameOps는 `list_agents.gameops_protocol`과 대상 앱의 최근 `worker` 항목에 표시된 `gameops_protocol`을 함께 확인합니다. 이 값만으로는 미디어 지원 여부나 현재 실행 중인 MCP·훅의 버전을 확인할 수 없습니다.
 
 전용 채팅의 중복 실행을 막는 파일 잠금은 macOS와 Linux에서 `flock`, Windows에서 `msvcrt.locking`을 사용합니다. Windows 전용 채팅의 실제 연결은 별도 실기 확인이 필요합니다. 각 앱이 호출하는 `python3`, `codex`, Sidecar의 `agentapi` 경로도 확인하세요.
 
@@ -20,13 +20,13 @@ GrootClaudeMarket 최상위에서 실행합니다. 이미 등록된 Git 마켓�
 
 ```sh
 BRIDGE="$PWD/plugins/agent-bridge/scripts/bridge.py"
-MARKET="$HOME/.agent-bridge/local-market-1.3.0"
+MARKET="$HOME/.agent-bridge/local-market-1.4.0"
 python3 -I -B "$BRIDGE" local-market "$MARKET"
 ```
 
 ### 프로젝트 등록
 
-실제 사용할 폴더마다 실행합니다. Git 루트에서 등록하는 것을 권장합니다. 기존 설치를 업그레이드할 때는 먼저 이전 수신기를 중지하고 세 앱의 플러그인을 모두 1.3.0으로 맞춥니다. 1.0~1.2의 등록과 대화 ID는 유지됩니다. 등록만 조회할 때는 `init`을 다시 실행할 필요가 없습니다.
+실제 사용할 폴더마다 실행합니다. Git 루트에서 등록하는 것을 권장합니다. 기존 설치를 업그레이드할 때는 먼저 이전 수신기를 중지하고 세 앱의 플러그인을 모두 1.4.0으로 맞춥니다. 1.0~1.3의 등록과 대화 ID는 유지됩니다. 등록만 조회할 때는 `init`을 다시 실행할 필요가 없습니다.
 
 ```sh
 PROJECT="/absolute/path/to/project"
@@ -215,8 +215,10 @@ echo '{}' | python3 -I -B "$BRIDGE" call gameops list_agents - --project "$PROJE
 
 - 입력과 출력은 UTF-8 JSON입니다. `--project`에는 등록한 절대 루트를 전달합니다. `resolve_project`는 하위 폴더의 등록 루트도 찾습니다. `list_agents`로 `gameops_protocol`이 1인지, 쓰기 허용과 각 수신기의 연결 상태가 맞는지 확인합니다.
 - `request_task`에 `client_id`로 임의의 소문자 16진수 32자리, `to`로 수신 앱 하나, `kind`, `request`, `files`를 보냅니다. Codex에만 `model`과 `effort`를 선택적으로 지정할 수 있습니다. 검토자나 QA 추가 배정, 별도 통지와 자동 수정은 사용할 수 없습니다. 기존 기록이 보관된 동안 동일한 ID와 입력으로 재시도하면 기존 작업의 상태를 돌려줍니다. 접수 응답을 놓쳤을 때는 `find_request`에 `client_id`를 보내 기존 `task_id`를 조회합니다. 같은 ID에 요청 내용이나 자료를 바꿔 보내면 거절합니다. 정리된 작업 ID를 재사용하지 마세요.
-- `analysis`, `review`, `qa`는 `<client_id>/input.md` 하나만 지정합니다. 완료 시 `get_context`의 `jobs[0].result.answer`에서 JSON 객체를 문자열로 받습니다. 최대 262144자이며 요약과 근거의 길이 제한은 그대로입니다.
-- `implement`는 위 파일과 아직 존재하지 않는 `<client_id>/result.json`을 함께 지정합니다. 구현자는 입력을 보존하고 결과에 UTF-8 JSON 객체를 씁니다. 브리지가 결과 파일의 존재와 형식을 확인합니다. 범위 밖 쓰기를 OS 수준에서 차단하지는 않으므로 원본에 반영하기 전 호출 앱이 입력과 결과를 다시 검증해야 합니다.
+- 텍스트 `analysis`, `review`, `qa`는 `<client_id>/input.md` 하나만 지정합니다. 완료 시 `get_context`의 `jobs[0].result.answer`에서 JSON 객체를 문자열로 받습니다. 최대 262144자이며 요약과 근거의 길이 제한은 그대로입니다.
+- 화면 `qa`는 `input.md` 다음에 같은 폴더의 `screen-000.png`부터 빠짐없이 순서대로 1~24장을 지정합니다. 한 장당 12 MiB 이하입니다. 읽기 전용으로 화면을 직접 판독하고 JSON으로 답하며 검증 근거는 `evidence`에 남깁니다. 모델이 화면을 읽을 수 없으면 `blocked`로 보고합니다.
+- `implement`는 쓰기 권한이 필요합니다. `input.md` 다음에 아직 존재하지 않는 결과 파일 하나를 같은 폴더에 지정합니다. 코드 구현은 `result.json`에 UTF-8 JSON 객체를 씁니다. 원화 생성은 `result.png`에만 앱 내장 이미지 도구로 만든 원본 PNG 한 장을 저장합니다. 최대 18,000,000바이트입니다. Antigravity에서는 내장 Nano Banana 3를 요청합니다. 지정한 모델로 자동 전환하거나 실제 생성 모델을 보장하지 않습니다. 외부 서비스나 API를 호출하지 않으며 내장 도구를 사용할 수 없으면 `blocked`로 보고합니다.
+- 미디어 교환 폴더에는 지정한 파일만 둡니다. 링크와 입력 변경은 허용되지 않습니다. 브리지는 PNG 서명과 바이트 크기, 파일 목록과 스냅샷을 확인합니다. 범위 밖 쓰기를 OS 수준에서 차단하지는 않으므로 원본에 반영하기 전 호출 앱이 입력과 결과를 다시 검증하고 이미지를 디코딩해 확인해야 합니다.
 - GameOps는 자신의 작업만 `get_status`, `wait_for_result`, `get_context`, `cancel_task`로 처리합니다. 결과는 `done`과 `snapshot_matches`가 모두 확인될 때만 사용합니다. 보고 수신 작업은 만들지 않습니다. 진행 중인 쓰기 작업은 강제 취소할 수 없습니다. GameOps에서 만든 입력과 결과의 보관 및 정리는 호출 앱이 담당합니다.
 
 ## 운영과 복구
