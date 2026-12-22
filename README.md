@@ -17,7 +17,7 @@
 
 1.2.0은 여러 로컬 프로젝트의 수신함과 권한을 분리하고 현재 작업 폴더에 맞는 프로젝트를 찾습니다. Claude Desktop의 구독 로그인으로 자동 수신하려면 등록한 폴더의 로컬 Code 세션에서 `agent-bridge connect`를 한 번 보냅니다. GameOps나 별도 API 키가 필요 없습니다.
 
-플러그인 설치 후 사용할 폴더를 명시적으로 등록하세요. [설치·자동 수신·중단·보관 정책](plugins/agent-bridge/README.md)을 참고하세요.
+플러그인 설치 후 사용할 폴더를 등록하세요. **새 프로젝트는 기본적으로 쓰기를 허용합니다.** 읽기 전용으로 등록하려면 `init`에 `--read-only`를 붙이세요. 기존 프로젝트는 [쓰기 권한 변경 방법](plugins/agent-bridge/README.md#프로젝트별-쓰기-권한)을 따라 수신 설정을 유지하면서 쓰기만 끄거나 켤 수 있습니다.
 
 ### clean-architecture-ddd
 

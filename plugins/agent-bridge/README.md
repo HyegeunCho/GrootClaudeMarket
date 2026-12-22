@@ -4,6 +4,8 @@
 
 Claude Desktop에서만 구독으로 로그인했다면 `--desktop --claude-native`로 프로젝트를 등록하고 각 폴더의 전용 Code 세션에서 `agent-bridge connect`를 한 번 보냅니다. 기존 `--auto` 등록에도 이 연결 문구를 사용할 수 있습니다. 연결과 업무 처리에 구독 사용량이 발생할 수 있습니다. 빈 수신함은 로컬에서 확인합니다.
 
+**새 프로젝트는 기본적으로 쓰기를 허용합니다.** 분석·검토·QA만 맡기려면 등록할 때 `--read-only`를 붙이세요. 이미 등록한 프로젝트는 [프로젝트별 쓰기 권한](#프로젝트별-쓰기-권한)에서 변경 방법을 확인하세요.
+
 ## 설치
 
 각 앱에 본인 계정으로 로그인하고 새 요청을 전송해도 되는 프로젝트를 선택합니다. 세 앱에서 동일한 로컬 폴더를 사용합니다. 하위 폴더에서 시작하면 가장 가까운 등록 루트를 찾습니다. 별도 worktree는 별도 프로젝트입니다. macOS 예시이며 각 앱에서 `python3`가 실행되어야 합니다.
@@ -29,11 +31,30 @@ python3 -I -B "$BRIDGE" projects
 python3 -I -B "$BRIDGE" status --project "$PROJECT"
 ```
 
-- 기본값은 수동 수신 및 읽기 전용입니다. `--desktop`은 자동 수신과 전용 채팅을 켭니다. `--auto`는 1.0 방식의 자동 수신입니다.
+- 기본 수신 방식은 수동입니다. `--desktop`은 자동 수신과 전용 채팅을 켭니다. `--auto`는 1.0 방식의 자동 수신입니다.
 - `--claude-native`는 `--desktop`과 함께 사용합니다. Claude CLI 확인과 실행을 생략하고 사용자가 선택한 Desktop 세션만 연결합니다. Codex 및 Antigravity의 전용 채팅 생성은 유지됩니다.
-- 구현과 자동 수정까지 허용하려면 위 등록 명령에 `--allow-write`를 추가합니다. `init` 재실행은 지정한 설정으로 정책을 교체합니다.
 - `projects`는 등록 경로, 폴더 존재 여부, 자동 수신과 쓰기 설정, 최근 실행된 수신기를 표시합니다. 앱에서 목록을 직접 요청하면 MCP의 `list_projects`로도 조회할 수 있습니다. 고정 루트로 실행한 MCP는 그 루트만 표시합니다.
 - `python3 -I -B "$BRIDGE" resolve --project "$PROJECT/Unity"` 또는 MCP의 `resolve_project`로 하위 폴더의 소속을 확인합니다. 파일명은 항상 반환된 루트 기준입니다. 별도 Git 저장소, worktree, 등록 해제된 하위 프로젝트를 넘어 상위 프로젝트로 배정하지 않습니다.
+
+### 프로젝트별 쓰기 권한
+
+세 앱은 같은 프로젝트의 쓰기 설정을 공유합니다. 아래 예시에서 `BRIDGE`는 이 버전의 `scripts/bridge.py` 경로이고 `PROJECT`는 등록할 프로젝트의 루트입니다. 새 프로젝트를 읽기 전용으로 등록하려면 등록 명령에 `--read-only`를 추가합니다.
+
+```sh
+python3 -I -B "$BRIDGE" init --project "$PROJECT" --desktop --claude-native --read-only
+```
+
+이미 등록한 프로젝트에서는 아래 명령 중 필요한 것만 실행하세요. `permissions`는 지정한 루트의 쓰기 권한만 바꾸며 자동 수신 방식과 연결된 대화를 유지합니다.
+
+| 작업 | 명령 |
+|---|---|
+| 쓰기 끄기 | `python3 -I -B "$BRIDGE" permissions --project "$PROJECT" --read-only` |
+| 쓰기 켜기 | `python3 -I -B "$BRIDGE" permissions --project "$PROJECT" --allow-write` |
+| 현재 설정 확인 | `python3 -I -B "$BRIDGE" status --project "$PROJECT"` 결과의 `allow_write` 확인 |
+
+- 기존 프로젝트는 업데이트하거나 쓰기 옵션 없이 `init`을 다시 실행해도 저장된 쓰기 설정을 유지합니다. `init`은 수신 방식을 다시 지정하므로 쓰기만 바꿀 때는 `permissions`를 사용하세요.
+- 읽기 전용에서는 분석·검토·QA가 가능하고 구현 요청과 자동 수정 배정이 차단됩니다. 이미 수락한 구현 작업은 실행 중인 앱에서 중지하세요. 대기 중인 구현 작업은 쓰기를 다시 켜면 수락할 수 있습니다.
+- 쓰기를 켜도 검토·QA·분석은 파일을 수정하지 않습니다. 자동 수정 횟수(`max_revisions`)의 기본값은 0이며 각 앱의 파일 접근 및 실행 승인 설정도 유지됩니다.
 
 ### 앱별 설치와 활성화
 
@@ -162,14 +183,15 @@ python3 -I -B "$BRIDGE" status --project "$PROJECT"
 python3 -I -B "$BRIDGE" status TASK_ID --project "$PROJECT"
 python3 -I -B "$BRIDGE" retry JOB_ID --project "$PROJECT"
 python3 -I -B "$BRIDGE" cleanup --project "$PROJECT"
-python3 -I -B "$BRIDGE" init --project "$PROJECT"
+python3 -I -B "$BRIDGE" init --project "$PROJECT" --read-only
 ```
 
-- 등록을 해제할 때는 `python3 -I -B "$BRIDGE" unregister --project "$PROJECT"`를 사용합니다. 수락된 업무가 있으면 먼저 완료해야 합니다. 등록을 해제하면 새 수신과 MCP 접근을 중단하고 이전 수신기를 무효화합니다. 이력과 대기 작업은 남아 재등록 시 다시 처리될 수 있습니다. Antigravity 앱에 부여된 폴더 권한은 별도로 해제합니다.
+- 등록을 해제할 때는 `python3 -I -B "$BRIDGE" unregister --project "$PROJECT"`를 사용합니다. 수락된 업무가 있으면 먼저 완료해야 합니다. 등록을 해제하면 새 수신과 MCP 접근을 중단하고 이전 수신기를 무효화합니다. 이력과 대기 작업은 남습니다. 해제 시 쓰기가 꺼지므로 재등록할 때 구현 작업을 재개하려면 `--allow-write`를 명시하세요. Antigravity 앱에 부여된 폴더 권한은 별도로 해제합니다.
 - 위 코드 블록의 마지막 명령은 자동 수신과 새 쓰기 배정을 끕니다. 실행 중인 작업은 해당 앱에서 중지합니다. 터미널 수신기는 Ctrl+C로 종료합니다. 진행 중인 쓰기 작업은 토큰이 유효한 동안 취소 도구로 강제 해제할 수 없습니다. 등록하거나 다시 켠 뒤에는 수신 세션과 Sidecar를 재시작하세요.
 - 채팅 생성 여부를 확인할 수 없으면 새 대화를 반복 생성하지 않습니다. 먼저 `chats`의 `phase`와 `error`, 앱의 로그인·권한과 플러그인 상태를 확인하세요. Claude가 `creating`에서 멈추면 `claude agents`에서 준비 세션을 확인하고, `opening`에서 멈추면 해당 Code 탭의 Monitor와 훅을 확인하세요. Antigravity는 훅 또는 응답에서 ID를 확인해야 합니다.
 - 전용 채팅이 삭제됐거나 복구가 불가능할 때만 `python3 -I -B "$BRIDGE" reset-chat claude --project "$PROJECT"`를 실행합니다. `claude` 대신 `codex`, `antigravity`도 지정할 수 있습니다. 해당 앱과 프로젝트의 연결만 초기화합니다. 직접 연결한 Claude는 연결 문구를 다시 보내고, 나머지는 실행 중인 Sidecar가 준비합니다. 기존 앱 대화와 업무 이력은 삭제하지 않습니다. 알림 재시도가 끝난 업무는 `retry JOB_ID`로 다시 알립니다.
 - `status`는 최근 90초의 수신기 또는 도구 활동을 표시합니다. 사용량이나 로그인 여부를 보증하지 않습니다. 기본 수신 주기는 3초이며 대기 중에는 모델에 요청하지 않습니다. 수신기를 중복 실행해도 같은 알림은 120초 동안 다시 보내지 않습니다. 미수락 3회 이후에는 수동 수락 또는 retry가 필요합니다.
+- Antigravity가 자동 대화를 열었지만 `claim_task` 권한이 거부되면 수신 프로젝트의 Project Settings → MCP tools를 확인하세요. 앱은 플러그인 이름을 붙인 `agent-bridge_agent-bridge` 서버를 사용합니다. 이 서버의 `claim_task`, `submit_result`, `renew_task`, `request_revision` 네 도구만 허용합니다. 기존에 별도 생성한 Sidecar는 해당 `sidecar.json`의 `agent_permissions.access_grants`에서도 같은 서버 이름을 확인하세요.
 - 수락 후 점유 시간은 30분이며 renew_task로 연장합니다. Codex 작업은 20분 제한입니다. 점유가 만료되면 읽기 업무는 대기로, 쓰기 업무는 interrupted로 전환됩니다. 쓰기 도중 중단되면 파일을 확인하고 새 작업으로 요청하세요. 오류, 승인 대기, 사용량 소진을 성공으로 간주하지 않습니다.
 - 프로젝트별 SQLite는 `~/.agent-bridge/projects/<경로 해시>/`에 저장합니다. 경로를 바꾸려면 모든 프로세스에 동일한 절대 경로의 `AGENT_BRIDGE_HOME`을 설정하세요. 프로젝트의 `.agent-bridge/<작업 ID>/`에는 요청 및 결과 Markdown을 저장합니다. 내부 `.gitignore`가 폴더 전체를 제외합니다. 기존에 추적하던 파일까지 해제하지는 않습니다.
 - 시작 후 첫 접근과 이후 하루 간격으로 정리합니다. 종료된 작업의 media 폴더는 3일, 완료 작업은 7일, 다른 종료 작업은 14일 뒤 삭제합니다. 진행 중인 업무와 수락된 보고서는 보존합니다. 별도 보존이 필요한 결과는 작업 폴더 밖에 저장합니다. 앱별 대화 기록은 각 앱이 관리합니다.

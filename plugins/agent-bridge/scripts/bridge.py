@@ -79,11 +79,30 @@ def main():
     wait = commands.add_parser("claude-wait", help="Claude Code asyncRewake callback")
     wait.add_argument("--once", action="store_true")
     commands.add_parser("projects", help="List registrations, permissions and recent receivers")
-    init = commands.add_parser("init", help="Register a trusted workspace, or replace its automation policy")
+    init = commands.add_parser(
+        "init",
+        help="Register a workspace (writes enabled by default), or replace its automation policy",
+        description="New projects allow writes. Existing projects keep their write policy unless overridden.",
+    )
     init.add_argument(
         "--auto", action="store_true", help="Allow receivers to wake sessions for this workspace"
     )
-    init.add_argument("--allow-write", action="store_true", help="Allow implementation and revision tasks")
+    permissions = commands.add_parser(
+        "permissions", help="Change write access without changing receivers or chats"
+    )
+    permissions.add_argument("--project", default=".")
+    for command in (init, permissions):
+        access = command.add_mutually_exclusive_group(required=command is permissions)
+        access.add_argument(
+            "--read-only",
+            dest="allow_write",
+            action="store_false",
+            help="Block new implementations and automatic edits",
+        )
+        access.add_argument(
+            "--allow-write", action="store_true", help="Allow implementation and revision tasks"
+        )
+        command.set_defaults(allow_write=None)
     init.add_argument("--desktop", action="store_true", help="Enable automatic dedicated chats via Sidecar")
     init.add_argument(
         "--claude-native", action="store_true", help="Bind Claude Desktop directly without CLI bootstrap"
@@ -181,6 +200,8 @@ def execute(args):
         # Global desktop plugins may start before project registration.
         return
     with contextlib.closing(Store(root, getattr(args, "agent", "codex"))) as store:
+        if args.command == "permissions":
+            return store.run("set_write_access", writable=args.allow_write)
         if args.command == "unregister":
             return store.run("unregister")
         if args.command == "resolve":

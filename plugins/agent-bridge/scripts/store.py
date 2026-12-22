@@ -130,7 +130,7 @@ def upgrade(con):
     con.execute("INSERT OR IGNORE INTO registration(id,active,generation) VALUES(1,1,?)", (ident(),))
 
 
-def register(root, automatic=False, writable=False, desktop=False, claude_native=False):
+def register(root, automatic=False, writable=None, desktop=False, claude_native=False):
     require(not claude_native or desktop, "--claude-native requires --desktop")
     automatic = automatic or desktop
     root = Path(root).resolve(strict=True)
@@ -150,6 +150,10 @@ def register(root, automatic=False, writable=False, desktop=False, claude_native
         con.executescript(SCHEMA)
         con.execute("BEGIN IMMEDIATE")
         upgrade(con)
+        if writable is None:
+            # A mode change or upgrade must not undo an existing read-only setting.
+            previous = con.execute("SELECT writable FROM settings WHERE id=1").fetchone()
+            writable = True if previous is None else bool(previous[0])
         con.execute("UPDATE registration SET active=1,claude_native=? WHERE id=1", (claude_native,))
         if not automatic:
             con.execute("DELETE FROM claude_listener")
@@ -290,6 +294,11 @@ class Store:
             if self.now - self.config["cleaned"] >= DAY and method not in ("cleanup", "unregister"):
                 self.cleanup()
             return getattr(self, method)(**args)
+
+    def set_write_access(self, writable):
+        require(type(writable) is bool, "Choose --read-only or --allow-write")
+        self.db.execute("UPDATE settings SET writable=? WHERE id=1", (writable,))
+        return {"project": str(self.root), "allow_write": writable}
 
     def unregister(self):
         require(
@@ -494,7 +503,7 @@ class Store:
         require(type(max_revisions) is int and 0 <= max_revisions <= 3, "Choose 0–3 revisions")
         require(
             self.config["writable"] or (kind != "implement" and max_revisions == 0),
-            "Project is read-only. Writing requires explicit user opt-in.",
+            "Project is read-only. Implementation and automatic revisions are disabled.",
         )
         checks = [] if kind == "implement" else [(to, kind)]
         for recipients, role in ((reviewers, "review"), (qa, "qa")):

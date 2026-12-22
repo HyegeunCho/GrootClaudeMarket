@@ -57,10 +57,48 @@ class Projects(unittest.TestCase):
         output = subprocess.check_output(
             [sys.executable, "-I", "-B", str(PLUGIN / "scripts/bridge.py"), *args],
             cwd=self.a / "Unity",
+            stderr=subprocess.PIPE,
             text=True,
             timeout=10,
         )
         return json.loads(output)
+
+    def test_write_default_and_explicit_read_only_registration(self):
+        for option, expected in (([], True), (["--read-only"], False)):
+            root = self.a.parent / ("writable" if expected else "readonly")
+            root.mkdir()
+            settings = self.cli("init", "--project", str(root), *option)
+            self.assertIs(settings["writable"], expected)
+            self.assertFalse(settings["automatic"])
+            self.assertIs(self.cli("init", "--project", str(root), "--auto")["writable"], expected)
+            self.assertIs(self.cli("status", "--project", str(root))["allow_write"], expected)
+            self.assertTrue(self.cli("init", "--project", str(root), "--allow-write")["writable"])
+
+    def test_write_toggle_preserves_receivers_and_other_projects(self):
+        store = self.store(self.b)
+        register(self.b, desktop=True, claude_native=True)
+        store.run("bind_claude", session=SECOND)
+        waiter = store.run("arm_claude", session=SECOND)
+        for flag, enabled in (("--read-only", False), ("--allow-write", True)):
+            before = store.run("list_agents")
+            result = self.cli("permissions", "--project", str(self.b), flag)
+            self.assertIs(result["allow_write"], enabled)
+            self.assertEqual(store.run("list_agents"), dict(before, allow_write=enabled))
+            self.assertIsNone(store.run("poll_claude", session=SECOND, waiter=waiter)["entry"])
+            projects = self.cli("projects")["projects"]
+            self.assertEqual([p["allow_write"] for p in projects], [True, enabled])
+
+    def test_invalid_permission_flags_leave_registration_unchanged(self):
+        for args in (
+            ("init", "--read-only", "--allow-write"),
+            ("permissions",),
+            ("permissions", "--allow-write", "--read-only"),
+        ):
+            with self.assertRaises(subprocess.CalledProcessError) as error:
+                self.cli(*args, "--project", str(self.a))
+            self.assertEqual(error.exception.returncode, 2)
+        settings = self.cli("status", "--project", str(self.a))
+        self.assertTrue(settings["allow_write"] and settings["automatic"])
 
     def test_nearest_registration_and_no_crossing(self):
         self.assertEqual(self.cli("resolve")["project"], str(self.a))

@@ -36,7 +36,7 @@ class Project(unittest.TestCase):
         self.addCleanup(env.stop)
         self.file = self.root / "Game.cs"
         self.file.write_text("v0")
-        register(self.root, True, True)
+        register(self.root, automatic=True)
 
     def tool(self, actor, name, **params):
         return call(actor, name, {"project": str(self.root), **params})
@@ -160,7 +160,7 @@ class Project(unittest.TestCase):
             self.assertEqual(self.tool("codex", "get_status", task_id=writer["id"])["state"], "interrupted")
 
     def test_readonly_and_access(self):
-        register(self.root)
+        register(self.root, writable=False)
         with self.assertRaises(ValueError):
             self.request(kind="implement")
         with self.assertRaises(ValueError):
@@ -174,6 +174,19 @@ class Project(unittest.TestCase):
             self.assertIsNone(store.run("next_notice"))
         self.assertEqual(self.tool("codex", "cancel_task", task_id=task["id"])["state"], "cancelled")
         self.assertEqual(self.tool("claude", "check_inbox")["jobs"], [])
+
+    def test_read_only_blocks_queued_writes_and_follow_up_edits(self):
+        writer = self.request(kind="implement")["jobs"][0]["id"]
+        review = self.request(max_revisions=1)["jobs"][0]["id"]
+        claim = self.claim("claude", review)
+        self.run_cli("permissions", "--read-only")
+        with self.assertRaisesRegex(ValueError, "writing disabled"):
+            self.claim("claude", writer)
+        state = self.finish("claude", claim, "changes_requested")
+        self.assertEqual((state["revision"], state["state"]), (1, "changes_requested"))
+        self.assertFalse(any(j["kind"] == "implement" for j in state["jobs"]))
+        self.run_cli("permissions", "--allow-write")
+        self.finish("claude", self.claim("claude", writer))
 
     def test_blocked_and_missing_evidence(self):
         task = self.request(qa=["antigravity"])

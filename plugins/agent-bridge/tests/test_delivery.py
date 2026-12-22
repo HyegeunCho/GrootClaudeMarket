@@ -74,7 +74,7 @@ class PluginDelivery(unittest.TestCase):
             plugin = Path(
                 json.loads(invoke(root, env, *cli, "local-market", str(tmp / "local market")))["plugin"]
             )
-            invoke(root, env, *cli, "init", "--auto", "--allow-write")
+            invoke(root, env, *cli, "init", "--auto")
             codex = Endpoint(stack, root, env, plugin, "codex")
             claude = Endpoint(stack, root, env, plugin, "claude")
             agy = Endpoint(stack, root, env, plugin, "antigravity")

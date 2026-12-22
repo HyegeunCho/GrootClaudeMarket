@@ -94,7 +94,7 @@ class DesktopMode(unittest.TestCase):
             path.write_text(f"#!{sys.executable}\n" + content)
             path.chmod(0o700)
         self.cli = [sys.executable, "-I", "-B", str(PLUGIN / "scripts/bridge.py")]
-        self.run_cli("init", "--desktop", "--allow-write")
+        self.run_cli("init", "--desktop")
 
     def run_cli(self, *args, data=None):
         return subprocess.check_output(
@@ -236,6 +236,23 @@ class DesktopMode(unittest.TestCase):
         desktop.tick()
         self.assertEqual(self.logs("claude")[-1], ["--desktop", "--resume", CLAUDE])
         self.assertEqual(sum(a[0] == "--desktop" for a in self.logs("claude")), 2)
+
+    def test_sidecars_grant_only_namespaced_receiver_tools(self):
+        # Antigravity prefixes a bundled MCP server with its plugin name.
+        plugin = json.loads((PLUGIN / ".antigravity-plugin/plugin.json").read_text())
+        servers = json.loads((PLUGIN / "mcp_config.json").read_text())["mcpServers"]
+        server = f"{plugin['name']}_agent-bridge"
+        self.assertIn("agent-bridge", servers)
+        expected = [
+            f"mcp({server}/{tool})"
+            for tool in ("claim_task", "submit_result", "renew_task", "request_revision")
+        ]
+        exported = self.tmp / "exported"
+        self.run_cli("sidecar", str(exported))
+        for folder in (PLUGIN / "sidecars/inbox", exported):
+            with self.subTest(folder=folder):
+                config = json.loads((folder / "sidecar.json").read_text())
+                self.assertCountEqual(config["agent_permissions"]["access_grants"], expected)
 
     def test_additional_sidecar_keeps_project_and_session_separate(self):
         first = self.store("antigravity")
