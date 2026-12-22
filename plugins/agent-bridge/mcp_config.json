@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "agent-bridge": {
+      "command": "python3",
+      "args": [
+        "-I",
+        "-B",
+        "${PLUGIN_ROOT}/scripts/bridge.py",
+        "mcp",
+        "antigravity"
+      ]
+    }
+  }
+}

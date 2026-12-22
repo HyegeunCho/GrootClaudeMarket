@@ -1,0 +1,33 @@
+{
+  "name": "agent-bridge",
+  "version": "1.0.0",
+  "description": "Codex, Claude Code, Antigravity가 한 프로젝트에서 구현·리뷰·QA를 주고받고 수정과 재검증을 자동으로 이어갑니다.",
+  "author": {
+    "name": "Groot"
+  },
+  "skills": [
+    "./skills/"
+  ],
+  "mcpServers": {
+    "agent-bridge": {
+      "command": "python3",
+      "args": [
+        "-I",
+        "-B",
+        "${CLAUDE_PLUGIN_ROOT}/scripts/bridge.py",
+        "mcp",
+        "claude"
+      ]
+    }
+  },
+  "experimental": {
+    "monitors": [
+      {
+        "name": "agent-bridge-inbox",
+        "description": "등록된 프로젝트에서 Claude에 도착한 업무를 알립니다.",
+        "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/scripts/bridge.py\" watch claude",
+        "when": "always"
+      }
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "agent-bridge": {
+      "command": "python3",
+      "cwd": "./",
+      "env_vars": ["AGENT_BRIDGE_HOME"],
+      "args": [
+        "-I",
+        "-B",
+        "./scripts/bridge.py",
+        "mcp",
+        "codex"
+      ]
+    }
+  }
+}

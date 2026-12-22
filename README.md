@@ -6,11 +6,18 @@
 
 | 플러그인 | 설명 | 구성 요소 |
 |---------|------|----------|
+| [`agent-bridge`](plugins/agent-bridge/README.md) | Codex·Claude Code·Antigravity 사이에 구현, 리뷰, QA를 배정하고 수정 및 재검증을 자동으로 진행 | skill, MCP, monitor, sidecar |
 | `clean-architecture-ddd` | 클린 아키텍처와 DDD 기반 Feature 구현 지침 | skills, commands |
 | `workflow-documenter` | 작업 워크플로우를 마크다운으로 문서화 | skills, agents |
 | `atomic-decomposition` | 기획·구현 의도를 Layer(L0~L4)와 Atom(1문서 1결정) 단위로 분해하여 문서화하고 책으로 엮음 | skills, commands |
 | `game-studio` | 게임 기획·영상과 이미지 기반 제작·구현·조작감 개선·밸런스 시뮬레이션·QA·AI 플레이 테스트를 진행하며 문서와 결정 기록을 동기화하는 스킬 10종 | skills |
 | `creative-thinking` | 새 아이디어 발상과 다양한 관점에서의 가설 검토 | skills |
+
+### agent-bridge
+
+세 데스크톱에서 같은 로컬 프로젝트를 열어 사용합니다. 공식 앱이 각각 인증을 담당하며 GameOps나 별도 API 키가 필요 없습니다. 작업 내용과 결과는 프로젝트별로 관리하고 수정 단계에서 파일 점유와 검토 대상 버전을 확인합니다.
+
+플러그인 설치 후 사용할 폴더를 명시적으로 등록하세요. [설치·자동 수신·중단·보관 정책](plugins/agent-bridge/README.md)을 참고하세요.
 
 ### clean-architecture-ddd
 
@@ -159,6 +166,7 @@ Gemini의 발상과 관점 검토 기능을 참고해 GameStudio에서 작성한
 
 ```bash
 # 개별 플러그인 설치
+/plugin install agent-bridge@groot-claude-market
 /plugin install clean-architecture-ddd@groot-claude-market
 /plugin install workflow-documenter@groot-claude-market
 /plugin install atomic-decomposition@groot-claude-market
@@ -179,6 +187,11 @@ GrootClaudeMarket/
 ├── .claude-plugin/
 │   └── marketplace.json          # 마켓플레이스 정의
 ├── plugins/
+│   ├── agent-bridge/            # 앱 간 업무 전달 및 재검증
+│   │   ├── scripts/
+│   │   ├── sidecars/
+│   │   ├── skills/
+│   │   └── tests/
 │   ├── clean-architecture-ddd/   # 클린 아키텍처 + DDD 플러그인
 │   │   ├── skills/
 │   │   └── commands/

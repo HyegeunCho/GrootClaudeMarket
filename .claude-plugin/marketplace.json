@@ -5,10 +5,17 @@
   },
   "metadata": {
     "description": "개인용 Claude Code 플러그인 마켓플레이스",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "pluginRoot": "./plugins"
   },
   "plugins": [
+    {
+      "name": "agent-bridge",
+      "source": "./plugins/agent-bridge",
+      "description": "Codex, Claude Code, Antigravity가 한 프로젝트에서 구현·리뷰·QA를 주고받고 수정과 재검증을 자동으로 이어갑니다.",
+      "category": "skill",
+      "keywords": ["agent-bridge", "mcp", "codex", "claude-code", "antigravity", "review", "qa"]
+    },
     {
       "name": "clean-architecture-ddd",
       "source": "./plugins/clean-architecture-ddd",

@@ -1,0 +1,33 @@
+{
+  "display_name": "Agent Bridge",
+  "description": "선택한 프로젝트의 새 요청과 결과를 Antigravity에서 처리합니다.",
+  "command": "python3",
+  "args": [
+    "-I",
+    "-B",
+    "../../scripts/bridge.py",
+    "watch",
+    "antigravity",
+    "--project",
+    "${project}"
+  ],
+  "restart_policy": "on-failure",
+  "arguments": [
+    {
+      "key": "project",
+      "description": "Agent Bridge에 등록한 프로젝트 루트",
+      "workspace_arg": {}
+    }
+  ],
+  "agent_permissions": {
+    "workspace_uris": [
+      "${project}"
+    ],
+    "access_grants": [
+      "mcp(agent-bridge/claim_task)",
+      "mcp(agent-bridge/submit_result)",
+      "mcp(agent-bridge/renew_task)",
+      "mcp(agent-bridge/request_revision)"
+    ]
+  }
+}

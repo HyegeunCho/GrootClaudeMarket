@@ -1,0 +1,58 @@
+"""Offline protocol peer for the App Server receiver test."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def send(**message):
+    print(json.dumps(message), flush=True)
+
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "method" not in msg:
+        assert msg.get("error") and msg["id"] == "no-escalation"
+        outcome = {"status": "done", "summary": "검사 완료", "evidence": "Game.cs line 1"}
+        send(
+            method="item/completed",
+            params={
+                "threadId": "t",
+                "turnId": "turn",
+                "item": {"type": "agentMessage", "text": json.dumps(outcome)},
+            },
+        )
+        send(method="turn/completed", params={"threadId": "t", "turn": {"status": "completed", "id": "turn"}})
+        continue
+    method = msg["method"]
+    if method == "initialized":
+        continue
+    params = msg["params"]
+    if method == "initialize":
+        assert "OPENAI_API_KEY" not in os.environ
+        send(id=msg["id"], result={"userAgent": "stub"})
+    elif method == "account/read":
+        send(id=msg["id"], result={"account": {"type": os.environ.get("FAKE_ACCOUNT", "chatgpt")}})
+    elif method == "thread/start":
+        assert params["modelProvider"] == "openai" and params["approvalPolicy"] == "never"
+        writer = os.environ.get("FAKE_JOB") == "implement"
+        assert params["ephemeral"] and params["sandbox"] == ("workspace-write" if writer else "read-only")
+        send(
+            id=msg["id"],
+            result={
+                "modelProvider": "openai",
+                "thread": {"id": "t"},
+                "cwd": params["cwd"],
+                "sandbox": {"type": "workspaceWrite" if writer else "readOnly", "networkAccess": False},
+            },
+        )
+    elif method == "turn/start":
+        assert params["threadId"] == "t"
+        assert json.loads(params["input"][0]["text"])["files"] == ["Game.cs"]
+        if writer:
+            Path("Game.cs").write_text("implemented")
+        send(id=msg["id"], result={"turn": {"id": "turn"}})
+        send(method="item/commandExecution/requestApproval", id="no-escalation", params={})
+    else:
+        raise AssertionError(method)
