@@ -29,27 +29,42 @@ for line in sys.stdin:
     if method == "initialized":
         continue
     params = msg["params"]
+    if os.environ.get("DESKTOP_LOG"):
+        with open(os.environ["DESKTOP_LOG"], "a") as log:
+            print(json.dumps([method, params]), file=log)
     if method == "initialize":
         assert "OPENAI_API_KEY" not in os.environ
         send(id=msg["id"], result={"userAgent": "stub"})
     elif method == "account/read":
         send(id=msg["id"], result={"account": {"type": os.environ.get("FAKE_ACCOUNT", "chatgpt")}})
-    elif method == "thread/start":
+    elif method in ("thread/start", "thread/resume"):
         assert params["modelProvider"] == "openai" and params["approvalPolicy"] == "never"
         writer = os.environ.get("FAKE_JOB") == "implement"
-        assert params["ephemeral"] and params["sandbox"] == ("workspace-write" if writer else "read-only")
+        if method == "thread/resume":
+            assert params["threadId"] == "t" and "ephemeral" not in params and "cwd" not in params
+        else:
+            assert params["ephemeral"] == ("DESKTOP_LOG" not in os.environ)
+        assert params["sandbox"] == ("workspace-write" if writer else "read-only")
         send(
             id=msg["id"],
             result={
                 "modelProvider": "openai",
-                "thread": {"id": "t"},
-                "cwd": params["cwd"],
+                "approvalPolicy": "never",
+                "thread": {"id": os.environ.get("FAKE_TID", "t")},
+                "cwd": os.environ.get("FAKE_ROOT", str(Path.cwd())),
                 "sandbox": {"type": "workspaceWrite" if writer else "readOnly", "networkAccess": False},
             },
         )
+    elif method == "thread/name/set":
+        assert params["threadId"] == "t" and params["name"].startswith("Agent Bridge")
+        send(id=msg["id"], result={})
     elif method == "turn/start":
         assert params["threadId"] == "t"
-        assert json.loads(params["input"][0]["text"])["files"] == ["Game.cs"]
+        data = json.loads(params["input"][0]["text"])
+        if "message" in data:
+            assert "Agent Bridge" in data["message"] and not writer
+        else:
+            assert data["files"] == ["Game.cs"]
         if writer:
             Path("Game.cs").write_text("implemented")
         send(id=msg["id"], result={"turn": {"id": "turn"}})

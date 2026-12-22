@@ -19,6 +19,9 @@ DAY = 86400
 NOTIFY_DELAY = 120
 MAX_ATTEMPTS = 3
 HIDDEN = ".agent-bridge"
+CHATS = """CREATE TABLE IF NOT EXISTS chats(
+ agent TEXT PRIMARY KEY, enabled INTEGER, nonce TEXT, session TEXT, phase TEXT,
+ updated INTEGER, error TEXT, monitor_pid INTEGER)"""
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(
  id INTEGER PRIMARY KEY CHECK(id=1), root TEXT, automatic INTEGER, writable INTEGER, cleaned INTEGER);
@@ -54,7 +57,8 @@ def db_path(root):
     return home / "projects" / key / "bridge.sqlite3"
 
 
-def register(root, automatic=False, writable=False):
+def register(root, automatic=False, writable=False, desktop=False):
+    automatic = automatic or desktop
     root = Path(root).resolve(strict=True)
     require(root.is_dir() and root.parent != root and root != Path.home(), "Select a project folder")
     db = db_path(root)
@@ -70,13 +74,27 @@ def register(root, automatic=False, writable=False):
     require(not ignore.is_symlink() and ignore.read_bytes().strip() == b"*", "Check .agent-bridge/.gitignore")
     with contextlib.closing(sqlite3.connect(db, timeout=10)) as con, con:
         con.executescript(SCHEMA)
+        con.execute(CHATS)
+        for agent in AGENTS:
+            con.execute(
+                """INSERT INTO chats(agent,enabled,nonce,phase,updated) VALUES(?,?,?,'new',0)
+                   ON CONFLICT(agent) DO UPDATE SET enabled=excluded.enabled,
+                   monitor_pid=CASE WHEN excluded.enabled=1 THEN chats.monitor_pid END""",
+                (agent, desktop, ident()),
+            )
         con.execute(
             """INSERT INTO settings VALUES(1,?,?,?,0)
                        ON CONFLICT(id) DO UPDATE SET automatic=excluded.automatic,
                        writable=excluded.writable""",
             (str(root), automatic, writable),
         )
-    return {"project": str(root), "automatic": automatic, "writable": writable, "database": str(db)}
+    return {
+        "project": str(root),
+        "automatic": automatic,
+        "desktop": desktop,
+        "writable": writable,
+        "database": str(db),
+    }
 
 
 def paths(root, files):
@@ -142,6 +160,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.execute("PRAGMA secure_delete=ON")
+        self.db.execute(CHATS)  # Existing v1.0 registrations keep their delivery policy.
 
     def close(self):
         self.db.close()
@@ -189,12 +208,57 @@ class Store:
     def list_agents(self):
         return {
             "automatic": bool(self.config["automatic"]),
+            "desktop": bool(self.chat()),
+            "chats": {
+                r.pop("agent"): r
+                for r in self.rows("SELECT agent,session,phase,updated,error FROM chats WHERE enabled=1")
+            },
             "allow_write": bool(self.config["writable"]),
             "agents": {
                 a: self.rows("SELECT channel,seen FROM presence WHERE agent=? AND seen>?", a, self.now - 90)
                 for a in AGENTS
             },
         }
+
+    def chat(self):
+        rows = self.rows("SELECT * FROM chats WHERE agent=? AND enabled=1", self.agent)
+        return rows[0] if self.config["automatic"] and rows else None
+
+    def update_chat(self, nonce, phase=None, session=None, error=None):
+        current = self.chat()
+        require(current and current["nonce"] == nonce, "Desktop registration changed")
+        require(not session or current["session"] in (None, session), "Unexpected conversation ID")
+        self.db.execute(
+            """UPDATE chats SET phase=coalesce(?,phase), session=coalesce(?,session),
+               updated=?,error=? WHERE agent=?""",
+            (phase, session, self.now, error, self.agent),
+        )
+
+    def reset_chat(self):
+        require(self.chat(), "Enable --desktop first")
+        require(
+            not self.rows("SELECT id FROM jobs WHERE agent=? AND state='claimed'", self.agent),
+            "Wait for the active job to finish",
+        )
+        self.db.execute(
+            """UPDATE chats SET phase='new', session=NULL, nonce=?, updated=?, error=NULL,
+               monitor_pid=NULL WHERE agent=?""",
+            (ident(), self.now, self.agent),
+        )
+        return {"reset": self.agent}
+
+    def claude_lifecycle(self, session, pid, started):
+        chat = self.chat()
+        if not chat or not session:
+            return
+        matches = chat["session"] == session
+        if started and matches and chat["phase"] in ("opening", "ready", "closed"):
+            self.db.execute("UPDATE chats SET monitor_pid=? WHERE agent='claude'", (pid,))
+            self.update_chat(chat["nonce"], phase="opening")
+        elif pid == chat["monitor_pid"] and ((started and not matches) or (not started and matches)):
+            # A process may switch to another conversation without exiting.
+            self.db.execute("UPDATE chats SET monitor_pid=NULL WHERE agent='claude'")
+            self.update_chat(chat["nonce"], phase="closed")
 
     def task(self, task_id):
         task = self.one("SELECT * FROM tasks WHERE id=?", task_id)
@@ -467,10 +531,29 @@ class Store:
         self.finish(task, "cancelled")
         return self.get_status(task_id)
 
-    def next_notice(self, include_reports=True):
+    def next_notice(self, include_reports=True, session=None, monitor_pid=None):
         if not self.config["automatic"]:
             return None
-        self.heartbeat("worker")
+        chat = self.chat()
+        if chat:
+            if self.agent == "claude" and not session and monitor_pid and monitor_pid == chat["monitor_pid"]:
+                session = chat["session"]
+            if not session or session != chat["session"] or chat["phase"] not in ("opening", "ready"):
+                return None
+            if self.agent == "claude" and (chat["phase"] != "ready" or self.now - chat["updated"] >= 30):
+                self.update_chat(chat["nonce"], phase="ready")
+            self.heartbeat("worker")
+            if self.rows(
+                """SELECT id FROM jobs WHERE agent=? AND (state='claimed'
+                        OR (state='queued' AND notify_after>?)) LIMIT 1""",
+                self.agent,
+                self.now,
+            ):
+                return None
+        elif session or monitor_pid:
+            return None
+        else:
+            self.heartbeat("worker")
         for job in self.rows(
             """SELECT * FROM jobs WHERE state='queued' AND agent=?
                                 AND notify_after<=? AND attempts<? ORDER BY rowid""",
@@ -495,6 +578,10 @@ class Store:
             "UPDATE jobs SET error=? WHERE id=? AND state='queued' AND agent=?",
             (message[:300], job_id, self.agent),
         )
+
+    def report_failed(self, job_id, token):
+        require(self.active(job_id, token)["kind"] == "report", "Expected a report")
+        self.db.execute("UPDATE jobs SET state='queued',token=NULL,expires=NULL WHERE id=?", (job_id,))
 
     def retry(self, job_id):
         changed = self.db.execute(

@@ -1,6 +1,6 @@
 {
   "display_name": "Agent Bridge",
-  "description": "선택한 프로젝트의 새 요청과 결과를 Antigravity에서 처리합니다.",
+  "description": "선택한 프로젝트의 요청과 결과를 수신합니다. --desktop 등록 시 세 앱의 전용 채팅도 관리합니다.",
   "command": "python3",
   "args": [
     "-I",
@@ -8,6 +8,7 @@
     "../../scripts/bridge.py",
     "watch",
     "antigravity",
+    "--sidecar",
     "--project",
     "${project}"
   ],

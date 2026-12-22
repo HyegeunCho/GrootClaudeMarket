@@ -1,0 +1,10 @@
+{
+  "agent-bridge-session": {
+    "SessionStart": [
+      {"type": "command", "command": "python3 -I -B ./scripts/bridge.py session-hook antigravity", "timeout": 10}
+    ],
+    "PreInvocation": [
+      {"type": "command", "command": "python3 -I -B ./scripts/bridge.py session-hook antigravity", "timeout": 10}
+    ]
+  }
+}
