@@ -22,6 +22,12 @@ HIDDEN = ".agent-bridge"
 CHATS = """CREATE TABLE IF NOT EXISTS chats(
  agent TEXT PRIMARY KEY, enabled INTEGER, nonce TEXT, session TEXT, phase TEXT,
  updated INTEGER, error TEXT, monitor_pid INTEGER)"""
+REGISTRATION = """CREATE TABLE IF NOT EXISTS registration(
+ id INTEGER PRIMARY KEY CHECK(id=1), active INTEGER NOT NULL, generation TEXT NOT NULL,
+ claude_native INTEGER NOT NULL DEFAULT 0)"""
+LISTENER = """CREATE TABLE IF NOT EXISTS claude_listener(
+ id INTEGER PRIMARY KEY CHECK(id=1), session TEXT NOT NULL, state TEXT NOT NULL,
+ waiter TEXT, updated INTEGER NOT NULL)"""
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(
  id INTEGER PRIMARY KEY CHECK(id=1), root TEXT, automatic INTEGER, writable INTEGER, cleaned INTEGER);
@@ -41,6 +47,10 @@ CREATE TABLE IF NOT EXISTS presence(
 """
 
 
+class RegistrationEnded(ValueError):
+    """The owner retired the registration associated with this process."""
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -50,14 +60,78 @@ def ident():
     return secrets.token_hex(12)
 
 
-def db_path(root):
+def projects_dir():
     home = Path(os.environ.get("AGENT_BRIDGE_HOME", Path.home() / HIDDEN)).expanduser()
     require(home.is_absolute(), "AGENT_BRIDGE_HOME must be absolute")
+    return home / "projects"
+
+
+def db_path(root):
     key = hashlib.sha256(os.fsencode(os.path.normcase(str(root)))).hexdigest()
-    return home / "projects" / key / "bridge.sqlite3"
+    return projects_dir() / key / "bridge.sqlite3"
 
 
-def register(root, automatic=False, writable=False, desktop=False):
+def project_root(path):
+    """Find the closest registration. Never cross a worktree or a disabled registration."""
+    path = Path(path).resolve(strict=True)
+    require(path.is_dir(), "Expected a workspace directory")
+    for folder in (path, *path.parents):
+        if db_path(folder).is_file():
+            return folder
+        if (folder / ".git").exists() or (folder / HIDDEN).exists():
+            break
+    raise ValueError("Unregistered workspace. Ask the user to run bridge.py init.")
+
+
+def projects(fixed=None):
+    """The existing path-keyed databases are the registry. Listing never runs recovery or cleanup."""
+    result, invalid = [], []
+    databases = [db_path(fixed)] if fixed else sorted(projects_dir().glob("*/bridge.sqlite3"))
+    for db in databases:
+        try:
+            require(not db.is_symlink() and not db.parent.is_symlink(), "Unsafe registration")
+            with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
+                con.row_factory = sqlite3.Row
+                con.execute("BEGIN")
+                tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if (
+                    "registration" in tables
+                    and con.execute("SELECT 1 FROM registration WHERE active=0").fetchone()
+                ):
+                    continue
+                row = con.execute("SELECT root,automatic,writable FROM settings WHERE id=1").fetchone()
+                require(row is not None, "Missing settings")
+                root = Path(row["root"])
+                require(root.is_absolute() and db_path(root) == db, "Mismatched registration")
+                desktop = "chats" in tables and con.execute("SELECT 1 FROM chats WHERE enabled=1").fetchone()
+                active = con.execute(
+                    "SELECT DISTINCT agent FROM presence WHERE channel='worker' AND seen>? ORDER BY agent",
+                    (int(time.time()) - 90,),
+                )
+                result.append(
+                    {
+                        "project": str(root),
+                        "available": root.is_dir() and root.resolve() == root,
+                        "automatic": bool(row["automatic"]),
+                        "desktop": bool(desktop),
+                        "allow_write": bool(row["writable"]),
+                        "recent_workers": [r[0] for r in active],
+                    }
+                )
+        except (ValueError, OSError, RuntimeError, sqlite3.Error, TypeError):
+            invalid.append(db.parent.name)
+    return {"projects": sorted(result, key=lambda item: item["project"]), "invalid": invalid}
+
+
+def upgrade(con):
+    for schema in (CHATS, REGISTRATION, LISTENER):
+        con.execute(schema)
+    # 1.0 and 1.1 databases represented active registrations.
+    con.execute("INSERT OR IGNORE INTO registration(id,active,generation) VALUES(1,1,?)", (ident(),))
+
+
+def register(root, automatic=False, writable=False, desktop=False, claude_native=False):
+    require(not claude_native or desktop, "--claude-native requires --desktop")
     automatic = automatic or desktop
     root = Path(root).resolve(strict=True)
     require(root.is_dir() and root.parent != root and root != Path.home(), "Select a project folder")
@@ -74,7 +148,12 @@ def register(root, automatic=False, writable=False, desktop=False):
     require(not ignore.is_symlink() and ignore.read_bytes().strip() == b"*", "Check .agent-bridge/.gitignore")
     with contextlib.closing(sqlite3.connect(db, timeout=10)) as con, con:
         con.executescript(SCHEMA)
-        con.execute(CHATS)
+        con.execute("BEGIN IMMEDIATE")
+        upgrade(con)
+        con.execute("UPDATE registration SET active=1,claude_native=? WHERE id=1", (claude_native,))
+        if not automatic:
+            con.execute("DELETE FROM claude_listener")
+            con.execute("DELETE FROM presence WHERE channel!='mcp'")
         for agent in AGENTS:
             con.execute(
                 """INSERT INTO chats(agent,enabled,nonce,phase,updated) VALUES(?,?,?,'new',0)
@@ -82,6 +161,22 @@ def register(root, automatic=False, writable=False, desktop=False):
                    monitor_pid=CASE WHEN excluded.enabled=1 THEN chats.monitor_pid END""",
                 (agent, desktop, ident()),
             )
+        if desktop:
+            listener = con.execute("SELECT session,state FROM claude_listener").fetchone()
+            if claude_native and not listener:
+                con.execute("""UPDATE chats SET phase='awaiting_connection',error=NULL,monitor_pid=NULL
+                               WHERE agent='claude'""")
+            if listener:
+                session, state = listener
+                stored = con.execute("SELECT session FROM chats WHERE agent='claude'").fetchone()[0]
+                require(
+                    stored in (None, session), "Disconnect the old Claude dedicated chat before switching"
+                )
+                phase = "closed" if state in ("paused", "closed") else "ready"
+                con.execute(
+                    "UPDATE chats SET session=?,phase=?,updated=? WHERE agent='claude'",
+                    (session, phase, int(time.time())),
+                )
         con.execute(
             """INSERT INTO settings VALUES(1,?,?,?,0)
                        ON CONFLICT(id) DO UPDATE SET automatic=excluded.automatic,
@@ -93,6 +188,7 @@ def register(root, automatic=False, writable=False, desktop=False):
         "automatic": automatic,
         "desktop": desktop,
         "writable": writable,
+        "claude_native": claude_native,
         "database": str(db),
     }
 
@@ -113,6 +209,11 @@ def paths(root, files):
         for part in parts:
             path /= part
             require(not path.is_symlink(), "Symlink in task scope")
+            if path.is_dir():
+                require(
+                    not (path / ".git").exists() and not db_path(path).exists(),
+                    "File belongs to another workspace",
+                )
         require(path.resolve().is_relative_to(root), "Path outside project")
         require(not path.exists() or path.is_file(), "Use exact file names, not folders")
         result.append(name)
@@ -160,7 +261,17 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.execute("PRAGMA secure_delete=ON")
-        self.db.execute(CHATS)  # Existing v1.0 registrations keep their delivery policy.
+        try:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                upgrade(self.db)
+                registration = self.one("SELECT active,generation FROM registration WHERE id=1")
+                if not registration["active"]:
+                    raise RegistrationEnded("Unregistered workspace. Run bridge.py init to re-enable.")
+                self.generation = registration["generation"]
+        except Exception:
+            self.db.close()
+            raise
 
     def close(self):
         self.db.close()
@@ -169,12 +280,28 @@ class Store:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.now = int(time.time())
+            registration = self.one("SELECT active,generation,claude_native FROM registration WHERE id=1")
+            self.native_only = bool(registration["claude_native"])
+            if not registration["active"] or registration["generation"] != self.generation:
+                raise RegistrationEnded("Project was unregistered. Restart this receiver.")
             self.config = self.one("SELECT * FROM settings WHERE id=1")
             require(self.config["root"] == str(self.root), "Project registration mismatch")
             self.recover()
-            if self.now - self.config["cleaned"] >= DAY and method != "cleanup":
+            if self.now - self.config["cleaned"] >= DAY and method not in ("cleanup", "unregister"):
                 self.cleanup()
             return getattr(self, method)(**args)
+
+    def unregister(self):
+        require(
+            not self.rows("SELECT 1 FROM jobs WHERE state='claimed' LIMIT 1"),
+            "Wait for active jobs to finish before unregistering",
+        )
+        self.db.execute("UPDATE registration SET active=0,generation=?", (ident(),))
+        self.db.execute("UPDATE settings SET automatic=0,writable=0")
+        self.db.execute("UPDATE chats SET enabled=0,monitor_pid=NULL")
+        self.db.execute("DELETE FROM claude_listener")
+        self.db.execute("DELETE FROM presence")
+        return {"project": str(self.root), "registered": False, "history_preserved": True}
 
     def one(self, query, *args):
         row = self.db.execute(query, args).fetchone()
@@ -206,7 +333,13 @@ class Store:
         )
 
     def list_agents(self):
+        listener = self.listener()
+        if listener and listener["state"] == "waiting" and self.now - listener["updated"] >= 90:
+            listener["state"] = "offline"
         return {
+            "project": str(self.root),
+            "claude_native": self.native_only,
+            "claude_listener": listener,
             "automatic": bool(self.config["automatic"]),
             "desktop": bool(self.chat()),
             "chats": {
@@ -235,19 +368,101 @@ class Store:
         )
 
     def reset_chat(self):
-        require(self.chat(), "Enable --desktop first")
+        require(self.chat() or (self.agent == "claude" and self.listener()), "No dedicated chat to reset")
         require(
             not self.rows("SELECT id FROM jobs WHERE agent=? AND state='claimed'", self.agent),
             "Wait for the active job to finish",
         )
+        if self.agent == "claude":
+            self.db.execute("DELETE FROM claude_listener")
+            self.db.execute("DELETE FROM presence WHERE agent='claude' AND channel='worker'")
         self.db.execute(
-            """UPDATE chats SET phase='new', session=NULL, nonce=?, updated=?, error=NULL,
+            """UPDATE chats SET phase=?, session=NULL, nonce=?, updated=?, error=NULL,
                monitor_pid=NULL WHERE agent=?""",
-            (ident(), self.now, self.agent),
+            (
+                "awaiting_connection" if self.agent == "claude" and self.native_only else "new",
+                ident(),
+                self.now,
+                self.agent,
+            ),
         )
         return {"reset": self.agent}
 
+    def listener(self):
+        rows = self.rows("SELECT session,state,updated FROM claude_listener")
+        return rows[0] if rows else None
+
+    def bind_claude(self, session, disconnect=False):
+        require(self.agent == "claude" and self.config["automatic"], "Enable --auto or --desktop first")
+        current = self.listener()
+        chat = self.chat()
+        if disconnect:
+            require(current and current["session"] == session, "Only the connected session can disconnect")
+        elif current and current["state"] != "paused":
+            require(current["session"] == session, "Another Claude session is already connected")
+        elif chat:
+            require(
+                chat["session"] in (None, session) and chat["phase"] != "creating",
+                "Another dedicated chat exists. Check status before using reset-chat.",
+            )
+        self.db.execute(
+            "INSERT OR REPLACE INTO claude_listener VALUES(1,?,?,NULL,?)",
+            (session, "paused" if disconnect else "connected", self.now),
+        )
+        if chat:
+            self.update_chat(chat["nonce"], session=session, phase="closed" if disconnect else "opening")
+        self.db.execute("DELETE FROM presence WHERE agent='claude' AND channel='worker'")
+        return self.listener()
+
+    def arm_claude(self, session):
+        current = self.listener()
+        chat = self.chat()
+        if not self.config["automatic"] or self.agent != "claude":
+            return None
+        if (
+            not current
+            and chat
+            and chat["session"] == session
+            and chat["phase"] in ("opening", "ready", "closed")
+        ):
+            # An existing 1.1 dedicated chat can use the native hooks when resumed.
+            current = self.bind_claude(session)
+        if not current or current["session"] != session or current["state"] == "paused":
+            return None
+        if chat:
+            self.update_chat(chat["nonce"], session=session, phase="ready")
+        waiter = ident()
+        self.db.execute("UPDATE claude_listener SET state='waiting',waiter=?,updated=?", (waiter, self.now))
+        return waiter
+
+    def poll_claude(self, session, waiter):
+        # A later Stop, session close, reset or unregister invalidates this waiter before it can dequeue.
+        if not self.config["automatic"] or not self.rows(
+            "SELECT 1 FROM claude_listener WHERE session=? AND waiter=? AND state='waiting'", session, waiter
+        ):
+            return {"stop": True}
+        entry = self.next_notice(session=session if self.chat() else None, native=True)
+        if entry:
+            self.db.execute("UPDATE claude_listener SET state='notified',waiter=NULL,updated=?", (self.now,))
+        else:
+            self.db.execute(
+                "UPDATE claude_listener SET updated=? WHERE updated<=?", (self.now, self.now - 30)
+            )
+        return {"entry": entry}
+
     def claude_lifecycle(self, session, pid, started):
+        listener = self.listener()
+        if listener and listener["session"] == session:
+            if listener["state"] == "paused":
+                return
+            if not started:
+                self.db.execute(
+                    "UPDATE claude_listener SET state='closed',waiter=NULL,updated=?", (self.now,)
+                )
+                self.db.execute("DELETE FROM presence WHERE agent='claude' AND channel='worker'")
+                if self.chat():
+                    self.update_chat(self.chat()["nonce"], phase="closed")
+            return
         chat = self.chat()
         if not chat or not session:
             return
@@ -531,8 +746,10 @@ class Store:
         self.finish(task, "cancelled")
         return self.get_status(task_id)
 
-    def next_notice(self, include_reports=True, session=None, monitor_pid=None):
+    def next_notice(self, include_reports=True, session=None, monitor_pid=None, native=False):
         if not self.config["automatic"]:
+            return None
+        if self.agent == "claude" and self.listener() and not native:
             return None
         chat = self.chat()
         if chat:
@@ -542,18 +759,16 @@ class Store:
                 return None
             if self.agent == "claude" and (chat["phase"] != "ready" or self.now - chat["updated"] >= 30):
                 self.update_chat(chat["nonce"], phase="ready")
-            self.heartbeat("worker")
-            if self.rows(
-                """SELECT id FROM jobs WHERE agent=? AND (state='claimed'
-                        OR (state='queued' AND notify_after>?)) LIMIT 1""",
-                self.agent,
-                self.now,
-            ):
-                return None
         elif session or monitor_pid:
             return None
-        else:
-            self.heartbeat("worker")
+        self.heartbeat("worker")
+        if (chat or native) and self.rows(
+            """SELECT id FROM jobs WHERE agent=? AND (state='claimed'
+                    OR (state='queued' AND notify_after>?)) LIMIT 1""",
+            self.agent,
+            self.now,
+        ):
+            return None
         for job in self.rows(
             """SELECT * FROM jobs WHERE state='queued' AND agent=?
                                 AND notify_after<=? AND attempts<? ORDER BY rowid""",

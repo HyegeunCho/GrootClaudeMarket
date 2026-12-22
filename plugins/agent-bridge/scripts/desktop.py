@@ -13,8 +13,8 @@ import time
 import uuid
 from pathlib import Path
 
-from receivers import AppServer, dispatch, wake_antigravity
-from store import AGENTS, Store, db_path, require
+from receivers import AppServer, dispatch, notice, wake_antigravity
+from store import AGENTS, RegistrationEnded, Store, db_path, project_root, require
 
 WELCOME = "This is a dedicated Agent Bridge chat. Reply only 'Ready'. Do not use tools or read files."
 ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, sqlite3.Error)
@@ -37,19 +37,27 @@ def exclusive(root, agent):
 
 def label(store):
     name = re.sub(r"[^\w .-]", "_", store.root.name)[:48]
-    return f"Agent Bridge · {name}"
+    return f"Agent Bridge · {name} · {db_path(store.root).parent.name[:8]}"
 
 
-def export_sidecar(store, destination):
-    """Generate a second workspace-scoped sidecar. Only the app can enable it after review."""
+def export_sidecar(store, destination, additional=()):
+    """Freeze the explicitly selected roots in the same reviewable manifest as the command."""
     require(store.run("chat"), "Register this project with --desktop first")
+    roots = [store.root, *additional]
+    require(len(set(roots)) == len(roots), "Duplicate workspace")
+    for root in additional:
+        with contextlib.closing(Store(root, "antigravity")) as other:
+            require(other.run("chat"), f"Register {root} with --desktop first")
     folder = Path(destination).expanduser().resolve()
-    require(store.root not in folder.parents, "Keep Sidecar configuration outside the project")
+    require(
+        not any(folder.is_relative_to(root) for root in roots),
+        "Keep Sidecar configuration outside the project",
+    )
     plugin = Path(__file__).resolve().parents[1]
     config = json.loads((plugin / "sidecars/inbox/sidecar.json").read_text(encoding="utf8"))
     config.pop("arguments")
-    config["display_name"] = label(store)
-    uri = store.root.as_uri()
+    config["display_name"] = label(store) + (f" +{len(additional)}" if additional else "")
+    uris = [root.as_uri() for root in roots]
     config["args"] = [
         "-I",
         "-B",
@@ -58,13 +66,20 @@ def export_sidecar(store, destination):
         "antigravity",
         "--sidecar",
         "--project",
-        uri,
+        uris[0],
     ]
-    config["agent_permissions"]["workspace_uris"] = [uri]
+    for uri in uris[1:]:
+        config["args"].extend(["--also", uri])
+    config["agent_permissions"]["workspace_uris"] = uris
     folder.mkdir(parents=True, mode=0o700)
     with (folder / "sidecar.json").open("x", encoding="utf8") as f:
         json.dump(config, f, ensure_ascii=False, indent=2)
-    return {"sidecar": str(folder), "project": str(store.root), "requires_review": True}
+    return {
+        "sidecar": str(folder),
+        "project": str(store.root),
+        "projects": list(map(str, roots)),
+        "requires_review": True,
+    }
 
 
 def start_codex(store, chat, binary):
@@ -99,21 +114,67 @@ def welcome(nonce):
     return f"Agent Bridge [{nonce}]\n{WELCOME}"
 
 
+def claude_hook(data, wait=False, once=False):
+    """Only the local Code session that opted in may receive an idle wake-up."""
+    cwd = data.get("cwd")
+    session = conversation_id(data.get("session_id"))
+    event = data.get("hook_event_name")
+    if not session or not isinstance(cwd, str) or not Path(cwd).is_absolute() or data.get("agent_id"):
+        return
+    command = data.get("prompt") if event == "UserPromptSubmit" else None
+    if event == "UserPromptSubmit" and command not in ("agent-bridge connect", "agent-bridge disconnect"):
+        return
+    try:
+        root = project_root(cwd)
+        store = Store(root, "claude")
+    except (ValueError, OSError):
+        if command:
+            return {"decision": "block", "reason": "Register this folder with Agent Bridge first."}
+        return
+    with contextlib.closing(store):
+        if wait:
+            if event not in ("SessionStart", "Stop"):
+                return
+            waiter = store.run("arm_claude", session=session)
+            while waiter:
+                result = store.run("poll_claude", session=session, waiter=waiter)
+                if result.get("entry"):
+                    # asyncRewake delivers only the reference to the owning session.
+                    print(notice(root, result["entry"]), file=sys.stderr, flush=True)
+                    raise SystemExit(2)
+                if once or result.get("stop"):
+                    return
+                time.sleep(3)
+            return
+        if command:
+            try:
+                with exclusive(root, "claude") as acquired:
+                    require(acquired, "Claude receiver busy. Try connecting again shortly.")
+                    state = store.run(
+                        "bind_claude", session=session, disconnect=command.endswith("disconnect")
+                    )
+            except ValueError as exc:
+                return {"decision": "block", "reason": str(exc)}
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": event,
+                    "additionalContext": f"Agent Bridge is {state['state']}. Acknowledge only. "
+                    "Do not run tools. The Stop hook handles waiting.",
+                }
+            }
+        if event in ("SessionStart", "SessionEnd"):
+            store.run(
+                "claude_lifecycle",
+                session=session,
+                pid=int(os.environ.get("CLAUDE_PID") or os.getppid()),
+                started=event == "SessionStart",
+            )
+
+
 def hook(agent, data):
     """Ignore unrelated sessions. Never save or forward hook prompts or transcripts."""
     if agent == "claude":
-        cwd = data.get("cwd")
-        if cwd and Path(cwd).is_absolute():
-            root = Path(cwd).resolve()
-            if db_path(root).is_file():
-                with contextlib.closing(Store(root, agent)) as store:
-                    store.run(
-                        "claude_lifecycle",
-                        session=data.get("session_id"),
-                        pid=int(os.environ.get("CLAUDE_PID") or os.getppid()),
-                        started=data.get("hook_event_name") == "SessionStart",
-                    )
-        return
+        return claude_hook(data)
     text = data.get("lastUserInput")
     if not isinstance(text, str) or not text.startswith("Agent Bridge ["):
         return
@@ -174,12 +235,29 @@ def claude_cli(root, *args):
 def prepare_claude(store, chat):
     """Create one uniquely named local CLI session, then transfer only that finished session to Desktop."""
     nonce = chat["nonce"]
+    # Desktop's login is separate from CLI authentication. Removing environment
+    # variables alone cannot rule out a stored API key or third-party provider.
+    try:
+        auth = json.loads(claude_cli(store.root, "auth", "status", "--json"))
+        subscription = (
+            isinstance(auth, dict)
+            and auth.get("loggedIn") is True
+            and auth.get("authMethod") == "claude.ai"
+            and auth.get("apiProvider") == "firstParty"
+            and auth.get("subscriptionType") in ("pro", "max", "team", "enterprise")
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        subscription = False
+    if not subscription:
+        store.run(
+            "update_chat",
+            nonce=nonce,
+            phase="awaiting_connection",
+            error="Use agent-bridge connect in a local Claude Desktop Code session. No CLI subscription confirmed.",
+        )
+        return
     name = f"{label(store)} · {nonce[:12]}"
     if chat["phase"] == "new":
-        require(
-            shutil.which("claude") or (Path.home() / ".local/bin/claude").is_file(),
-            "Install the official Claude Code CLI",
-        )
         store.run("update_chat", nonce=nonce, phase="creating")
         claude_cli(store.root, "--bg", "--name", name, WELCOME)
         return
@@ -242,6 +320,8 @@ class Desktop:
             phase = chat["phase"]
             nonce = chat["nonce"]
             if store.agent == "claude":
+                if store.run("listener") or store.native_only or phase == "awaiting_connection":
+                    return True
                 if phase in ("opening", "ready"):
                     if store.now - chat["updated"] < 90:
                         if phase == "ready" and not chat["error"]:
@@ -267,12 +347,17 @@ class Desktop:
             try:
                 if not self.tick():
                     return
+            except RegistrationEnded:
+                return
             except ERRORS as exc:
                 message = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
                 if isinstance(exc, subprocess.CalledProcessError):
                     message = f"{self.store.agent} {exc.cmd[1]} exited {exc.returncode}. Check login and project trust."
                 print(f"{self.store.agent}: {message}", file=sys.stderr, flush=True)
-                chat = self.store.run("chat")
+                try:
+                    chat = self.store.run("chat")
+                except RegistrationEnded:
+                    return  # A registration can be removed while the listener sleeps.
                 if not chat:
                     return
                 self.store.run("update_chat", nonce=chat["nonce"], error=message[:300])
@@ -282,13 +367,22 @@ class Desktop:
             time.sleep(delay)
 
 
-def supervise(root, executable, once):
-    def worker(agent):
-        with contextlib.closing(Store(root, agent)) as store:
-            Desktop(store, executable).listen(once)
+def supervise(roots, executable, once):
+    def worker(root, agent):
+        try:
+            with contextlib.closing(Store(root, agent)) as store:
+                Desktop(store, executable).listen(once)
+        except RegistrationEnded:
+            return
+        except ERRORS as exc:
+            print(f"{root} ({agent}): {exc}", file=sys.stderr, flush=True)
 
     # Independent loops keep notifications flowing while a long Codex turn is running.
-    threads = [threading.Thread(target=worker, args=(agent,), name=agent) for agent in AGENTS]
+    threads = [
+        threading.Thread(target=worker, args=(root, agent), name=f"{agent}-{root.name}")
+        for root in roots
+        for agent in AGENTS
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:

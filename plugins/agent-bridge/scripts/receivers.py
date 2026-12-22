@@ -1,5 +1,6 @@
 """Host notifications. Only Codex uses a managed App Server thread."""
 
+import contextlib
 import json
 import os
 import queue
@@ -10,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from store import RESULTS, Store, require
+from store import RESULTS, RegistrationEnded, Store, require
 
 
 def codex_binary():
@@ -22,40 +23,47 @@ def codex_binary():
 
 
 class CodexReceiver:
-    """Optional worker bound to one live MCP connection. Its stdout belongs to JSON-RPC."""
+    """One independent worker per explicitly started project on this stdio connection."""
 
     def __init__(self):
-        self.root = None
-        self.worker = None
-        self.stop = threading.Event()
+        self.workers = {}
+
+    def close(self):
+        for _, stop in self.workers.values():
+            stop.set()
 
     def control(self, store, action):
-        live = self.worker and self.worker.is_alive()
-        require(not live or self.root == store.root, "This receiver already serves another project")
-        if action == "stop":
-            self.stop.set()
-        elif action == "start" and not live:
+        self.workers = {root: pair for root, pair in self.workers.items() if pair[0].is_alive()}
+        pair = self.workers.get(store.root)
+        if action == "stop" and pair:
+            pair[1].set()
+        elif action == "start" and not pair:
             require(store.run("list_agents")["automatic"], "Workspace does not allow automatic delivery")
             require(not store.run("chat"), "The desktop Sidecar manages this receiver")
             binary = codex_binary()
             require(shutil.which(binary), "Unable to locate the official Codex CLI")
-            self.root = store.root
-            self.stop.clear()
-            self.worker = threading.Thread(target=self.listen, args=(binary,), name="codex-inbox")
-            self.worker.start()
-        running = bool(self.worker and self.worker.is_alive())
-        return {"running": running, "stopping": running and self.stop.is_set()}
+            stop = threading.Event()
+            worker = threading.Thread(
+                target=self.listen, args=(store.root, store.generation, binary, stop), name="codex-inbox"
+            )
+            worker.start()
+            pair = self.workers[store.root] = (worker, stop)
+        running = bool(pair and pair[0].is_alive())
+        return {"project": str(store.root), "running": running, "stopping": running and pair[1].is_set()}
 
-    def listen(self, binary):
-        store = Store(self.root, "codex")
+    @staticmethod
+    def listen(root, generation, binary, stop):
         try:
-            while not self.stop.is_set():
-                dispatch(store, binary, include_reports=False)
-                if not store.config["automatic"] or store.run("chat"):
-                    break
-                self.stop.wait(3)
-        finally:
-            store.close()
+            with contextlib.closing(Store(root, "codex")) as store:
+                while not stop.is_set() and generation == store.generation:
+                    dispatch(store, binary, include_reports=False)
+                    if not store.config["automatic"] or store.run("chat"):
+                        break
+                    stop.wait(3)
+        except RegistrationEnded:
+            return
+        except (ValueError, OSError) as exc:
+            print(f"Codex receiver stopped: {exc}", file=sys.stderr, flush=True)
 
 
 def notice(root, entry):

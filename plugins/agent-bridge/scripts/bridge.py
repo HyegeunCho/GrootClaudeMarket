@@ -15,10 +15,19 @@ from urllib.request import url2pathname
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from desktop import exclusive, export_sidecar, hook, supervise
+from desktop import claude_hook, exclusive, export_sidecar, hook, supervise
 from protocol import call, serve
 from receivers import codex_binary, dispatch
-from store import AGENTS, Store, db_path, register, require
+from store import (
+    AGENTS,
+    RegistrationEnded,
+    Store,
+    db_path,
+    project_root,
+    projects,
+    register,
+    require,
+)
 
 
 def project_path(value):
@@ -67,13 +76,31 @@ def main():
     bundle.add_argument("destination")
     event = commands.add_parser("session-hook", help="Desktop session lifecycle callback")
     event.add_argument("agent", choices=("claude", "antigravity"))
+    wait = commands.add_parser("claude-wait", help="Claude Code asyncRewake callback")
+    wait.add_argument("--once", action="store_true")
+    commands.add_parser("projects", help="List registrations, permissions and recent receivers")
     init = commands.add_parser("init", help="Register a trusted workspace, or replace its automation policy")
     init.add_argument(
         "--auto", action="store_true", help="Allow receivers to wake sessions for this workspace"
     )
     init.add_argument("--allow-write", action="store_true", help="Allow implementation and revision tasks")
     init.add_argument("--desktop", action="store_true", help="Enable automatic dedicated chats via Sidecar")
-    for name in ("init", "mcp", "watch", "status", "retry", "cleanup", "call", "reset-chat", "sidecar"):
+    init.add_argument(
+        "--claude-native", action="store_true", help="Bind Claude Desktop directly without CLI bootstrap"
+    )
+    for name in (
+        "init",
+        "mcp",
+        "watch",
+        "status",
+        "retry",
+        "cleanup",
+        "call",
+        "reset-chat",
+        "sidecar",
+        "unregister",
+        "resolve",
+    ):
         sub = init if name == "init" else commands.add_parser(name)
         sub.add_argument("--project", default=None if name == "mcp" else ".")
         if name in ("watch", "mcp", "call", "reset-chat"):
@@ -87,6 +114,10 @@ def main():
             sub.add_argument("job")
         if name == "sidecar":
             sub.add_argument("destination", help="New standalone Sidecar directory for another project")
+        if name in ("sidecar", "watch"):
+            sub.add_argument(
+                "--also", action="append", default=[], help="Additional reviewed desktop workspace"
+            )
         if name == "watch":
             sub.add_argument("--sidecar", action="store_true", help="Run from the Antigravity App Sidecar")
             sub.add_argument("--host-pid", default="", help=argparse.SUPPRESS)
@@ -95,25 +126,65 @@ def main():
             sub.add_argument("--codex-bin", help="Absolute path to the official Codex CLI")
     args = parser.parse_args()
     os.umask(0o077)
+    try:
+        return execute(args)
+    except RegistrationEnded:
+        if args.command not in ("claude-wait", "session-hook", "watch"):
+            raise
+
+
+def execute(args):
     if args.command == "local-market":
         return local_market(args.destination)
+    if args.command == "projects":
+        return projects()
+    if args.command == "claude-wait":
+        return claude_hook(json.load(sys.stdin), wait=True, once=args.once)
     if args.command == "session-hook":
-        hook(args.agent, json.load(sys.stdin))
-        return {}
+        return hook(args.agent, json.load(sys.stdin)) or {}
+    if args.command == "watch" and args.also:
+        require(
+            args.agent == "antigravity" and args.sidecar and args.project,
+            "Multiple roots require an explicit Antigravity Sidecar project",
+        )
+        roots = []
+        for value in (args.project, *args.also):
+            try:
+                root = project_path(value)
+                # Never map a removed/replaced workspace URI onto another registered directory.
+                require(root.as_uri() == value, "Use the reviewed canonical workspace URI")
+                if root not in roots:
+                    roots.append(root)
+            except (ValueError, OSError, RuntimeError) as exc:
+                print(f"Skipping unavailable Sidecar workspace: {exc}", file=sys.stderr)
+        return supervise(roots, args.codex_bin or codex_binary(), args.once)
     root = project_path(args.project) if args.project else None
     if args.command == "mcp":
         return serve(args.agent, root)
     if args.command == "init":
         require(not args.desktop or os.name == "posix", "Desktop mode requires macOS or Linux")
-        return register(root, args.auto, args.allow_write, args.desktop)
+        return register(root, args.auto, args.allow_write, args.desktop, args.claude_native)
+    if args.command in ("resolve", "call", "status") or (args.command == "watch" and args.agent == "claude"):
+        try:
+            root = project_root(root)
+        except ValueError:
+            if args.command == "watch":
+                return
+            raise
     if args.command == "call":
         params = json.loads(sys.stdin.read() if args.arguments == "-" else args.arguments)
         require(isinstance(params, dict), "Expected JSON object")
+        if args.tool == "list_projects":
+            return call(args.agent, args.tool, params, root)
         return call(args.agent, args.tool, dict(params, project=str(root)), root)
     if args.command == "watch" and args.agent != "codex" and not db_path(root).exists():
         # Global desktop plugins may start before project registration.
         return
     with contextlib.closing(Store(root, getattr(args, "agent", "codex"))) as store:
+        if args.command == "unregister":
+            return store.run("unregister")
+        if args.command == "resolve":
+            return {"project": str(store.root)}
         if args.command == "status":
             if args.task:
                 return store.run("get_context", task_id=args.task)
@@ -126,7 +197,7 @@ def main():
         if args.command == "retry":
             return store.run("retry", job_id=args.job)
         if args.command == "sidecar":
-            return export_sidecar(store, args.destination)
+            return export_sidecar(store, args.destination, [project_path(v) for v in args.also])
         if args.command == "reset-chat":
             with exclusive(root, args.agent) as acquired:
                 require(acquired, "Receiver busy. Try again later.")
@@ -141,7 +212,7 @@ def main():
             raise ValueError("Automatic delivery disabled. Register this workspace with --auto first.")
         desktop = settings["desktop"]
         if desktop and args.agent == "antigravity" and args.sidecar:
-            return supervise(root, executable, args.once)
+            return supervise([root], executable, args.once)
         if desktop and args.agent != "claude":
             raise ValueError("Desktop receivers are managed by the Antigravity App Sidecar")
         host_pid = os.environ.get("CLAUDE_PID") or args.host_pid

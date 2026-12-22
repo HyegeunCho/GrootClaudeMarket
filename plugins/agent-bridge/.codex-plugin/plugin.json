@@ -1,7 +1,7 @@
 {
   "name": "agent-bridge",
-  "version": "1.1.0",
-  "description": "Codex, Claude Code, Antigravity가 한 프로젝트에서 구현·리뷰·QA를 주고받고 수정과 재검증을 자동으로 이어갑니다.",
+  "version": "1.2.0",
+  "description": "여러 프로젝트에서 Codex, Claude Desktop의 Code 탭과 Antigravity가 업무를 자동 수신하고 구현·검토·QA·재검증을 이어갑니다.",
   "skills": "./skills/",
   "mcpServers": "./codex.mcp.json"
 }

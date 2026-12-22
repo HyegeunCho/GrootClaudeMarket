@@ -1,12 +1,12 @@
 # Agent Bridge
 
-한 컴퓨터에서 ChatGPT Desktop의 Codex, Claude Desktop의 Code 탭, Antigravity App이 같은 프로젝트 폴더를 기준으로 업무를 주고받습니다. 세 앱 가운데 어디서든 시작할 수 있습니다. GameOps, 공용 API 키, 외부 메시지 서버가 필요 없습니다. Python 3.9 이상 표준 라이브러리만 사용합니다.
+**1.2.0**에서는 한 컴퓨터에 세 앱의 플러그인을 한 번씩 설치하고 여러 프로젝트의 요청과 결과를 동시에 처리합니다. 프로젝트마다 별도 수신함, 작업 이력, 쓰기 정책과 전용 대화를 사용합니다. Codex는 ChatGPT 로그인, Claude는 Desktop의 로컬 Code 세션, Antigravity는 App의 Sidecar를 사용합니다. GameOps나 별도 API 키가 필요 없습니다. Python 3.9 이상 표준 라이브러리로 동작합니다.
 
-**1.1 전용 채팅 모드**를 사용하면 프로젝트 등록과 권한 승인 후에 세 앱을 실행해 두고 한 곳에서만 업무를 요청할 수 있습니다. Antigravity App의 Sidecar가 프로젝트별로 각 앱의 전용 채팅을 한 번 만들고, 이후 요청과 검토 결과를 같은 대화 ID로 전달합니다. 세 앱 모두 최초 준비 메시지 한 번과 실제 업무 처리에 구독 사용량이 들 수 있습니다. 기존 `--auto` 프로젝트는 직접 전환하기 전까지 기존 동작을 유지합니다.
+Claude Desktop에서만 구독으로 로그인했다면 `--desktop --claude-native`로 프로젝트를 등록하고 각 폴더의 전용 Code 세션에서 `agent-bridge connect`를 한 번 보냅니다. 기존 `--auto` 등록에도 이 연결 문구를 사용할 수 있습니다. 연결과 업무 처리에 구독 사용량이 발생할 수 있습니다. 빈 수신함은 로컬에서 확인합니다.
 
 ## 설치
 
-각 앱에 본인 계정으로 로그인하고 새 요청을 전송해도 되는 프로젝트를 선택합니다. 프로젝트 루트와 등록 경로는 세 앱에서 같아야 합니다. 별도 worktree는 별도 프로젝트입니다. macOS 예시이며 각 앱에서 `python3`가 실행되어야 합니다.
+각 앱에 본인 계정으로 로그인하고 새 요청을 전송해도 되는 프로젝트를 선택합니다. 세 앱에서 동일한 로컬 폴더를 사용합니다. 하위 폴더에서 시작하면 가장 가까운 등록 루트를 찾습니다. 별도 worktree는 별도 프로젝트입니다. macOS 예시이며 각 앱에서 `python3`가 실행되어야 합니다.
 
 ### 로컬 개발판
 
@@ -14,23 +14,26 @@ GrootClaudeMarket 최상위에서 실행합니다. 이미 등록된 Git 마켓�
 
 ```sh
 BRIDGE="$PWD/plugins/agent-bridge/scripts/bridge.py"
-MARKET="$HOME/.agent-bridge/local-market"
+MARKET="$HOME/.agent-bridge/local-market-1.2.0"
 python3 -I -B "$BRIDGE" local-market "$MARKET"
 ```
 
 ### 프로젝트 등록
 
+실제 사용할 폴더마다 실행합니다. Git 루트에서 등록하는 것을 권장합니다. 기존 설치를 업그레이드할 때는 먼저 이전 수신기를 중지하고 세 앱의 플러그인을 모두 1.2.0으로 맞춥니다. 1.0 및 1.1의 등록과 대화 ID는 유지됩니다. 등록만 조회할 때는 `init`을 다시 실행할 필요가 없습니다.
+
 ```sh
 PROJECT="/absolute/path/to/project"
-python3 -I -B "$BRIDGE" init --project "$PROJECT" --desktop
+python3 -I -B "$BRIDGE" init --project "$PROJECT" --desktop --claude-native
+python3 -I -B "$BRIDGE" projects
 python3 -I -B "$BRIDGE" status --project "$PROJECT"
 ```
 
-위 명령은 자동 수신과 전용 채팅을 켜고 분석·검토·QA를 허용합니다. 구현과 자동 수정도 맡기려면 아래 명령을 사용합니다. `init`을 다시 실행하면 업무 이력과 연결된 대화 ID를 유지하고 자동 수신과 쓰기 설정을 교체합니다. 옵션을 모두 생략하면 읽기 전용 수동 수신으로 돌아갑니다.
-
-```sh
-python3 -I -B "$BRIDGE" init --project "$PROJECT" --desktop --allow-write
-```
+- 기본값은 수동 수신 및 읽기 전용입니다. `--desktop`은 자동 수신과 전용 채팅을 켭니다. `--auto`는 1.0 방식의 자동 수신입니다.
+- `--claude-native`는 `--desktop`과 함께 사용합니다. Claude CLI 확인과 실행을 생략하고 사용자가 선택한 Desktop 세션만 연결합니다. Codex 및 Antigravity의 전용 채팅 생성은 유지됩니다.
+- 구현과 자동 수정까지 허용하려면 위 등록 명령에 `--allow-write`를 추가합니다. `init` 재실행은 지정한 설정으로 정책을 교체합니다.
+- `projects`는 등록 경로, 폴더 존재 여부, 자동 수신과 쓰기 설정, 최근 실행된 수신기를 표시합니다. 앱에서 목록을 직접 요청하면 MCP의 `list_projects`로도 조회할 수 있습니다. 고정 루트로 실행한 MCP는 그 루트만 표시합니다.
+- `python3 -I -B "$BRIDGE" resolve --project "$PROJECT/Unity"` 또는 MCP의 `resolve_project`로 하위 폴더의 소속을 확인합니다. 파일명은 항상 반환된 루트 기준입니다. 별도 Git 저장소, worktree, 등록 해제된 하위 프로젝트를 넘어 상위 프로젝트로 배정하지 않습니다.
 
 ### 앱별 설치와 활성화
 
@@ -46,40 +49,62 @@ codex plugin add agent-bridge@agent-bridge-local
 agy plugin install "$MARKET/plugins/agent-bridge"
 ```
 
-- **Claude**는 구독으로 로그인한 Claude Code CLI와 Desktop의 로컬 Code 탭을 사용합니다. 대상 폴더에서 최초 한 번 Claude Code의 프로젝트 신뢰 여부를 확인합니다. CLI의 `--bg`, `agents --json --all`, `--desktop --resume`과 Desktop의 플러그인 Monitor 지원이 필요합니다. macOS에서는 PATH와 `~/.local/bin/claude`를 확인합니다.
+- **Claude Desktop**에서 구독 계정의 로컬 Code 탭을 사용합니다. 해당 폴더의 신뢰 여부와 플러그인 훅을 확인한 다음 [Claude 수신 연결](#claude-수신-연결)을 진행합니다.
 - **ChatGPT**에서는 앱을 다시 열고 설정의 MCP 서버 또는 `/mcp`에서 agent-bridge를 확인합니다. macOS에서 Codex CLI가 PATH에 없다면 ChatGPT 앱에 포함된 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`를 확인하세요.
 - **Antigravity**에서 agy가 없으면 플러그인 폴더를 `~/.gemini/config/plugins/agent-bridge/`에 복사할 수 있습니다. 기존 폴더가 있으면 덮어쓰기 전에 내용을 확인하세요. 앱의 Plugins → Installed에서 Agent Bridge를 활성화하고 프로젝트 폴더와 제시된 MCP 권한을 검토합니다. Sidecar는 전역 플러그인에서만 동작합니다. 프로젝트 안에 복사하면 자동 수신이 시작되지 않습니다.
 - 세 앱의 플러그인을 같은 버전으로 맞추고, Antigravity App에서 위에 등록한 폴더를 선택합니다. 이전 설치가 있다면 각 앱에서 플러그인을 다시 로드합니다. 설정상 차단된 도구와 실행 승인은 앱에서 직접 관리합니다.
 
 마켓 배포 후에는 Claude와 Codex에서 기존 `groot-claude-market`의 `agent-bridge@groot-claude-market`을 설치할 수 있습니다. 로컬 마켓은 복사본입니다. 업데이트 시 기존 설치를 제거하고 새 복사본으로 교체한 다음 각 앱을 재시작합니다.
 
+## Claude 수신 연결
+
+1. 로컬 Code 탭에서 등록한 프로젝트를 선택하고 전용 세션을 엽니다. 별도 worktree로 시작하지 않습니다. 다른 프로젝트는 각자 다른 세션에서 연결합니다.
+2. 다음 한 줄을 그대로 보냅니다. 슬래시 명령이나 셸 명령이 아닙니다.
+
+   ```text
+   agent-bridge connect
+   ```
+
+3. `status` 또는 `list_agents`의 `claude_listener.state`가 `waiting`이고 Claude에 최근 `worker` 활동이 있는지 확인합니다. 세션을 열어 둡니다. MCP 연결 시각만으로는 자동 수신을 확인할 수 없습니다.
+4. 해제할 때는 같은 대화에서 `agent-bridge disconnect`를 한 줄로 보냅니다. 예전 대화가 없어졌거나 새 대화로 교체할 때는 먼저 해당 프로젝트의 `reset-chat claude`를 실행합니다.
+
+[Claude Code 훅](https://code.claude.com/docs/en/hooks#run-hooks-in-the-background)을 사용합니다. `UserPromptSubmit`에서 정확한 연결 문구와 현재 세션 ID를 확인하고, `Stop`과 `SessionStart`의 `asyncRewake`가 새 작업이 생기면 해당 세션을 깨웁니다. 요청 원문과 점유 토큰은 알림에 넣지 않습니다. 한 작업이 끝나면 다음 수신을 기다립니다. 연결한 세션과 다른 세션이나 서브 에이전트에는 알림을 전달하지 않습니다. 기존 Monitor와 같은 작업을 중복 발송하지 않습니다.
+
+`connected`는 연결 직후, `notified`는 업무 알림 전송 직후, `closed`는 대화 종료, `paused`는 수동 중지입니다. `offline`은 대기 훅의 최근 활동이 90초 이상 없다는 뜻입니다. 앱 종료, 훅 중지, 한 번의 대기 제한인 7일 경과 시 같은 대화를 다시 열거나 연결 문구를 다시 보냅니다. 훅과 MCP 도구가 허용된 로컬 Code 세션이 필요합니다. 플러그인은 Claude 로그인이나 접근 허용 설정을 바꾸지 않습니다.
+
 ## 프로젝트별 전용 채팅
 
-macOS 기준으로 전역 플러그인을 활성화하면 Antigravity App에 포함된 Sidecar가 세 수신기를 시작합니다. 별도 터미널과 `codex_receiver` 시작 요청은 필요 없습니다. Antigravity App을 종료하면 Sidecar도 종료됩니다. Codex는 로컬 App Server를 사용하므로 ChatGPT 창을 닫는 것만으로 자동 처리가 중단되지는 않습니다. 등록을 해제하려면 아래 운영 명령을 사용하세요.
+`--desktop`에서 Antigravity App의 Sidecar는 Codex와 Antigravity의 전용 대화를 준비합니다. 앱을 종료하면 Sidecar가 종료됩니다. Codex는 App Server를 사용하므로 ChatGPT 창만 닫아도 처리가 계속될 수 있습니다. 직접 연결한 Claude는 해당 Code 세션의 훅이 요청을 기다립니다.
 
-| 앱 | 최초 실행 | 이후 수신 |
+| 앱 | 최초 연결 | 이후 수신 |
 |---|---|---|
-| ChatGPT의 Codex | 로그인 유형을 확인한 뒤 App Server에 `Agent Bridge · 폴더명` 영구 스레드를 생성 | `thread/resume`으로 같은 ID를 열어 매번 작업 권한을 설정하며 최종 보고도 이곳에서 처리 |
-| Claude Desktop | Claude Code의 이름이 고유한 로컬 세션에서 준비 응답이 끝나면 해당 세션만 중지하고 `--desktop --resume`으로 Code 탭에 인계 | 해당 세션의 Monitor에만 업무 ID를 전달. 세션이 닫히면 같은 ID로 다시 열기 시도 |
-| Antigravity App | Sidecar 전용 프로젝트에서 `agentapi new-conversation` 실행. 응답 또는 프로젝트와 최초 메시지가 일치하는 훅에서 대화 ID 확인 | `agentapi send-message`로 기존 대화에 업무 ID 전달 |
+| ChatGPT의 Codex | ChatGPT 로그인 확인 후 프로젝트 이름과 경로 식별자가 포함된 스레드 생성 | 같은 ID를 열고 매번 작업 권한 확인 |
+| Claude Desktop | `agent-bridge connect`로 프로젝트의 로컬 Code 대화 연결 | 같은 대화에서 훅으로 수신하고 다음 작업 대기 |
+| Antigravity App | Sidecar가 프로젝트별로 대화를 만들고 응답 또는 최초 메시지와 일치하는 훅으로 ID 확인 | `agentapi send-message`로 프로젝트별 대화에 작업 ID 전달 |
 
-Codex 스레드가 ChatGPT의 목록에 표시되는 시점과 탭 포커스는 앱에서 결정합니다. 같은 로컬 Codex 프로필을 사용하세요. Antigravity는 선택한 폴더에 접근하는 Sidecar 전용 프로젝트를 사용합니다. Claude의 Monitor는 실험적 기능이며 Code 탭이 지원하지 않으면 알림이 대기합니다. 각 앱의 권한 확인이나 모델 사용 한도에 따라 작업이 멈출 수 있습니다.
+1.1의 자동 채팅 준비를 사용하려면 `--claude-native`를 생략합니다. Claude Code CLI가 자사 구독 로그인을 확인한 경우에만 전용 준비 세션을 만들어 Desktop으로 인계합니다. CLI가 없거나 API 키, 다른 제공자 또는 알 수 없는 로그인 유형을 반환하면 자동 생성을 중지합니다. `awaiting_connection`에서는 로컬 Code 세션에서 직접 연결합니다. 준비 세션에도 구독 사용량이 발생할 수 있습니다.
 
-세 앱을 연 뒤 한 곳에서 `agent-bridge로 이 프로젝트의 list_agents를 확인해 줘`라고 요청하거나 `status` 명령을 실행합니다. `desktop`이 true이고 `chats` 아래 세 앱에 각각 `session`과 `phase: ready`가 표시되는지 확인합니다. `agents`의 최근 `sidecar`와 `worker` 활동도 함께 확인합니다. ready는 대화 ID 연결 상태이며 실제 업무 완료를 보증하지 않습니다. 재시작 후에도 같은 프로젝트의 ID가 유지됩니다.
-
-전용 채팅은 업무 수신에만 사용하세요. 기존 대화의 지시와 권한은 다음 업무로 승계하지 않습니다. 대화 기록은 모델의 문맥에 남을 수 있으므로 보안 범위가 다른 프로젝트는 별도 폴더에서 등록합니다. 원래 업무를 요청한 창에서도 최종 결과를 보려면 요청할 때 “최종 결과가 올 때까지 기다려서 여기에 요약해 줘”라고 덧붙입니다.
+`status`에서 `desktop`, `chats`의 각 `session`과 `phase`, `agents`의 최근 활동을 확인합니다. `ready`는 대화 ID 연결 상태입니다. 원래 요청한 창에 최종 결과가 필요하면 “최종 결과가 올 때까지 기다려서 여기에 요약해 줘”라고 덧붙입니다. 전용 채팅의 이전 문맥은 모델에 남을 수 있으므로 용도가 다른 업무나 다른 저장소의 대화로 재사용하지 마세요.
 
 ### 여러 프로젝트를 동시에 사용하기
 
-기본 Sidecar의 폴더 선택은 한 곳입니다. 두 번째 프로젝트부터는 각각 아래 명령으로 별도 Sidecar를 만들고 Antigravity App의 Automations에서 해당 항목의 폴더와 권한을 검토한 다음 활성화합니다. 명령은 새 폴더에 설정만 만들고 기존 설정과 앱의 승인 상태를 유지합니다. `BRIDGE`는 계속 유지할 설치 경로를 사용합니다.
+각 프로젝트에서 등록과 Claude 수신 연결을 한 번씩 진행합니다. 기본 Sidecar의 폴더 선택은 한 곳입니다. 두 번째 폴더부터는 아래처럼 추가 Sidecar를 생성하고 Antigravity App의 Automations에서 폴더와 도구 권한을 검토한 뒤 활성화합니다. `BRIDGE`는 유지할 설치 경로를 사용합니다.
 
 ```sh
 SECOND="/absolute/path/to/second-project"
-python3 -I -B "$BRIDGE" init --project "$SECOND" --desktop
+python3 -I -B "$BRIDGE" init --project "$SECOND" --desktop --claude-native
 python3 -I -B "$BRIDGE" sidecar --project "$SECOND" "$HOME/.gemini/config/sidecars/agent-bridge-second"
 ```
 
-별도 Sidecar는 전역 플러그인과 독립적으로 켜고 끕니다. 전역 플러그인을 제거하기 전에 별도 Sidecar도 비활성화하세요.
+같은 권한 범위에 있는 여러 폴더를 **하나의 추가 Sidecar**로 운영할 수도 있습니다. 이 경우 위의 단일 추가 Sidecar 대신 아래와 같이 `--also`를 필요한 만큼 지정합니다. 모든 폴더는 먼저 `--desktop`으로 등록해야 합니다.
+
+```sh
+THIRD="/absolute/path/to/third-project"
+python3 -I -B "$BRIDGE" init --project "$THIRD" --desktop --claude-native
+python3 -I -B "$BRIDGE" sidecar --project "$SECOND" --also "$THIRD" "$HOME/.gemini/config/sidecars/agent-bridge-group"
+```
+
+각 폴더의 수신기, DB와 대화 ID는 분리됩니다. 다만 [Antigravity Sidecar의 접근 권한](https://antigravity.google/docs/sidecars/)은 해당 Sidecar가 만드는 모든 대화에 적용되므로 서로 접근하면 안 되는 프로젝트는 개별 Sidecar를 사용합니다. 생성 시 지정한 폴더만 포함되며 나중에 등록한 폴더에 자동으로 권한을 부여하지 않습니다. 폴더를 추가할 때는 새 Sidecar를 만들고 앱에서 검토합니다. 중복되는 기존 Sidecar는 먼저 끕니다. 생성 명령은 기존 설정과 승인 상태를 덮어쓰지 않습니다.
 
 ### 기존 자동 수신 모드
 
@@ -88,12 +113,12 @@ python3 -I -B "$BRIDGE" sidecar --project "$SECOND" "$HOME/.gemini/config/sideca
 | 수신 대상 | 켜는 방법 | 동작 |
 |---|---|---|
 | Codex | ChatGPT에서 아래 자동 수신 문장을 요청하거나 별도 터미널 수신기 실행 | 공식 Codex App Server에서 ChatGPT 로그인 유형을 확인하고 작업마다 임시 스레드 생성. 결과 JSON을 검증하고 자동 제출 |
-| Claude Code | 등록한 루트에서 플러그인이 활성화된 대화형 세션 유지 | Plugin Monitor가 새 작업 ID를 한 줄로 알림. Claude가 MCP로 수락하고 결과 제출 |
+| Claude Code | 등록한 프로젝트에서 로컬 Code 세션을 연결 | 연결된 세션의 훅으로 수신. 직접 연결하지 않은 대화형 CLI는 기존 Monitor 사용 |
 | Antigravity | 앱을 열어 두고 플러그인과 Sidecar 활성화 | 선택한 프로젝트에서 Sidecar가 agentapi new-conversation으로 요청 전달. Antigravity가 MCP로 처리 |
 
 > agent-bridge로 이 프로젝트의 Codex 자동 수신을 시작해 줘. codex_receiver의 상태도 확인해 줘.
 
-이 모드는 해당 MCP 연결이 살아 있는 동안 유지됩니다. 종료하려면 자동 수신을 중지해 달라고 요청합니다. 이미 시작한 작업은 마친 뒤 종료됩니다. Codex가 MCP 프로세스를 닫아도 수신을 유지하려면 대신 터미널에서 다음 명령을 실행합니다.
+한 MCP 연결에서 프로젝트별로 수신기를 각각 시작·조회·중지할 수 있습니다. 이 모드는 해당 MCP 연결이 살아 있는 동안 유지됩니다. 종료하려면 자동 수신을 중지해 달라고 요청합니다. 이미 시작한 작업은 마친 뒤 종료됩니다. Codex가 MCP 프로세스를 닫아도 수신을 유지하려면 대신 터미널에서 다음 명령을 실행합니다.
 
 ```sh
 python3 -I -B "$BRIDGE" watch codex --project "$PROJECT"
@@ -101,7 +126,7 @@ python3 -I -B "$BRIDGE" watch codex --project "$PROJECT"
 
 Codex CLI 경로를 직접 지정하려면 `--codex-bin /absolute/path/to/codex`를 추가합니다. 다른 제공자의 인증이나 API 키로 자동 전환하지 않습니다. 원본 ChatGPT 대화에서 결과를 받으려면 처음 요청할 때 결과까지 기다리라고 명시하세요. 대화가 종료되면 작업 ID로 결과를 다시 볼 수 있고 별도 터미널 수신기를 쓰면 최종 결과가 터미널에도 출력됩니다. 임의의 기존 ChatGPT 대화에 메시지를 주입하지 않습니다.
 
-Claude의 플러그인 Monitor는 실험적 기능입니다. 지원하지 않는 Code 탭에서는 같은 루트의 대화형 Claude Code CLI를 사용하거나 아래 수신 문장을 로컬 예약 작업으로 등록합니다. 예약 작업은 빈 수신함에도 사용량이 발생할 수 있습니다. Antigravity의 CLI만 실행한 경우 Sidecar가 동작하지 않습니다. 회사 정책과 각 앱의 승인 설정에 따라 도구 사용이나 테스트가 대기할 수 있습니다.
+Claude의 플러그인 Monitor는 실험적 기능입니다. Desktop에서는 위의 수신 연결을 우선 사용합니다. 훅이 차단된 환경에서는 아래 수신 문장을 직접 요청하거나 로컬 예약 작업으로 등록할 수 있습니다. 예약 작업은 빈 수신함에도 사용량이 발생할 수 있습니다. Antigravity의 CLI만 실행한 경우 Sidecar가 동작하지 않습니다. 회사 정책과 각 앱의 승인 설정에 따라 도구 사용이나 테스트가 대기할 수 있습니다.
 
 > agent-bridge로 이 프로젝트의 수신함을 확인하고 대기 중인 내 업무를 수락해 처리해 줘. 결과나 실행 불가 사유와 근거를 제출해 줘.
 
@@ -140,9 +165,10 @@ python3 -I -B "$BRIDGE" cleanup --project "$PROJECT"
 python3 -I -B "$BRIDGE" init --project "$PROJECT"
 ```
 
-- 마지막 명령은 자동 수신과 새 쓰기 배정을 끕니다. 실행 중인 작업은 해당 앱에서 중지합니다. 터미널 수신기는 Ctrl+C로 종료합니다. 진행 중인 쓰기 작업은 토큰이 유효한 동안 취소 도구로 강제 해제할 수 없습니다. 등록하거나 다시 켠 뒤에는 수신 세션과 Sidecar를 재시작하세요.
+- 등록을 해제할 때는 `python3 -I -B "$BRIDGE" unregister --project "$PROJECT"`를 사용합니다. 수락된 업무가 있으면 먼저 완료해야 합니다. 등록을 해제하면 새 수신과 MCP 접근을 중단하고 이전 수신기를 무효화합니다. 이력과 대기 작업은 남아 재등록 시 다시 처리될 수 있습니다. Antigravity 앱에 부여된 폴더 권한은 별도로 해제합니다.
+- 위 코드 블록의 마지막 명령은 자동 수신과 새 쓰기 배정을 끕니다. 실행 중인 작업은 해당 앱에서 중지합니다. 터미널 수신기는 Ctrl+C로 종료합니다. 진행 중인 쓰기 작업은 토큰이 유효한 동안 취소 도구로 강제 해제할 수 없습니다. 등록하거나 다시 켠 뒤에는 수신 세션과 Sidecar를 재시작하세요.
 - 채팅 생성 여부를 확인할 수 없으면 새 대화를 반복 생성하지 않습니다. 먼저 `chats`의 `phase`와 `error`, 앱의 로그인·권한과 플러그인 상태를 확인하세요. Claude가 `creating`에서 멈추면 `claude agents`에서 준비 세션을 확인하고, `opening`에서 멈추면 해당 Code 탭의 Monitor와 훅을 확인하세요. Antigravity는 훅 또는 응답에서 ID를 확인해야 합니다.
-- 전용 채팅이 삭제됐거나 복구가 불가능할 때만 `python3 -I -B "$BRIDGE" reset-chat claude --project "$PROJECT"`를 실행합니다. `claude` 대신 `codex`, `antigravity`도 지정할 수 있습니다. 해당 앱과 프로젝트의 연결만 초기화하고 실행 중인 Sidecar가 새 전용 채팅을 만듭니다. 기존 앱 대화와 업무 이력은 삭제하지 않습니다. 알림 재시도가 끝난 업무는 `retry JOB_ID`로 다시 알립니다.
+- 전용 채팅이 삭제됐거나 복구가 불가능할 때만 `python3 -I -B "$BRIDGE" reset-chat claude --project "$PROJECT"`를 실행합니다. `claude` 대신 `codex`, `antigravity`도 지정할 수 있습니다. 해당 앱과 프로젝트의 연결만 초기화합니다. 직접 연결한 Claude는 연결 문구를 다시 보내고, 나머지는 실행 중인 Sidecar가 준비합니다. 기존 앱 대화와 업무 이력은 삭제하지 않습니다. 알림 재시도가 끝난 업무는 `retry JOB_ID`로 다시 알립니다.
 - `status`는 최근 90초의 수신기 또는 도구 활동을 표시합니다. 사용량이나 로그인 여부를 보증하지 않습니다. 기본 수신 주기는 3초이며 대기 중에는 모델에 요청하지 않습니다. 수신기를 중복 실행해도 같은 알림은 120초 동안 다시 보내지 않습니다. 미수락 3회 이후에는 수동 수락 또는 retry가 필요합니다.
 - 수락 후 점유 시간은 30분이며 renew_task로 연장합니다. Codex 작업은 20분 제한입니다. 점유가 만료되면 읽기 업무는 대기로, 쓰기 업무는 interrupted로 전환됩니다. 쓰기 도중 중단되면 파일을 확인하고 새 작업으로 요청하세요. 오류, 승인 대기, 사용량 소진을 성공으로 간주하지 않습니다.
 - 프로젝트별 SQLite는 `~/.agent-bridge/projects/<경로 해시>/`에 저장합니다. 경로를 바꾸려면 모든 프로세스에 동일한 절대 경로의 `AGENT_BRIDGE_HOME`을 설정하세요. 프로젝트의 `.agent-bridge/<작업 ID>/`에는 요청 및 결과 Markdown을 저장합니다. 내부 `.gitignore`가 폴더 전체를 제외합니다. 기존에 추적하던 파일까지 해제하지는 않습니다.
@@ -151,6 +177,6 @@ python3 -I -B "$BRIDGE" init --project "$PROJECT"
 
 ## 개발 검증
 
-저장소 최상위에서 `python3 -B -m unittest discover -s plugins/agent-bridge/tests -v`를 실행합니다. 임시 폴더에서 MCP, 동시 수락, 재검증, 만료, 자동 정리, 전용 채팅 생성과 재사용, 다른 프로젝트·세션의 수신 차단을 확인합니다. 데스크톱 실행과 AI 응답은 모의 처리합니다.
+저장소 최상위에서 `python3 -B -m unittest discover -s plugins/agent-bridge/tests -v`를 실행합니다. 임시 폴더에서 MCP, 동시 수락, 재검증, 만료, 자동 정리, 전용 채팅 생성과 재사용, 다중 프로젝트 경로 판별과 해제, 구독 미확인 시 CLI 중단, Claude 훅의 자동 수신·재대기, 다른 프로젝트·세션의 수신 차단을 확인합니다. 데스크톱 실행과 AI 응답은 모의 처리합니다.
 
 [Codex App Server](https://learn.chatgpt.com/docs/app-server) · [Claude Code 에이전트 관리](https://code.claude.com/docs/en/agent-view) · [Claude Desktop 세션 열기](https://code.claude.com/docs/en/desktop) · [Claude Plugin Monitors](https://code.claude.com/docs/en/plugins/components) · [Antigravity Sidecars](https://antigravity.google/docs/sidecars/) · [Antigravity Hooks](https://antigravity.google/docs/hooks/)

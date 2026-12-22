@@ -25,6 +25,10 @@ FAKE_CLAUDE = """
 import json, os, pathlib, sys
 args = sys.argv[1:]
 home = pathlib.Path(os.environ["AGENT_BRIDGE_HOME"])
+if args == ["auth", "status", "--json"]:
+    print(json.dumps(dict(loggedIn=True, authMethod=os.environ.get("FAKE_AUTH", "claude.ai"),
+                          apiProvider="firstParty", subscriptionType="pro")))
+    sys.exit(0)
 with (home/"claude.log").open("a") as f:
     print(json.dumps(args), file=f)
 if args[0] == "--bg":
@@ -46,7 +50,11 @@ import json, os, pathlib, sys
 with (pathlib.Path(os.environ["AGENT_BRIDGE_HOME"])/"agy.log").open("a") as f:
     print(json.dumps(sys.argv[1:]),file=f)
 if sys.argv[1] == "new-conversation":
-    print(os.environ["FAKE_AGY_ID"])
+    if os.environ["FAKE_AGY_ID"] == "unique":
+        import uuid
+        print(uuid.uuid5(uuid.NAMESPACE_URL, sys.argv[2]))
+    else:
+        print(os.environ["FAKE_AGY_ID"])
 else:
     assert sys.argv[1] == "send-message"
 """
@@ -269,6 +277,95 @@ class DesktopMode(unittest.TestCase):
         self.assertEqual(store.run("chat")["phase"], "ready")
         self.assertEqual(sum(m == "thread/resume" for m, p in self.logs("codex")), 1)
         self.assertEqual(sum(m == "turn/start" for m, p in self.logs("codex")), 1)
+
+    def test_native_claude_does_not_launch_an_api_key_session(self):
+        store = self.store("claude")
+        with patch.dict(os.environ, FAKE_AUTH="api_key", ANTHROPIC_API_KEY="unused"):
+            desktop = Desktop(store, "codex")
+            desktop.tick()
+            self.assertEqual(store.run("chat")["phase"], "awaiting_connection")
+            self.assertFalse((self.home / "claude.log").exists())
+            hook(
+                "claude",
+                {
+                    "cwd": str(self.root),
+                    "session_id": CLAUDE,
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "agent-bridge connect",
+                },
+            )
+            store.run("arm_claude", session=CLAUDE)
+            with patch(
+                "desktop.claude_cli", side_effect=AssertionError("Native listener must not start CLI")
+            ):
+                desktop.tick()
+            self.assertEqual(store.run("chat")["phase"], "ready")
+
+    def test_native_only_never_invokes_cli_even_after_reset(self):
+        self.run_cli("init", "--desktop", "--claude-native")
+        store = self.store("claude")
+        desktop = Desktop(store, "codex")
+        with patch("desktop.claude_cli", side_effect=AssertionError("No CLI allowed")):
+            desktop.tick()
+            self.assertTrue(store.run("list_agents")["claude_native"])
+            store.run("bind_claude", session=CLAUDE)
+            store.run("reset_chat")
+            desktop.tick()
+            self.assertEqual(store.run("chat")["phase"], "awaiting_connection")
+
+    def test_scoped_multi_sidecar_routes_and_skips_removed_root(self):
+        second = self.tmp / "sub" / self.root.name
+        second.mkdir(parents=True)
+        (second / "Game.cs").write_text("second")
+        register(second, desktop=True)
+        folder = self.tmp / "group"
+        self.run_cli("sidecar", str(folder), "--also", str(second))
+        config = json.loads((folder / "sidecar.json").read_text())
+        self.assertEqual(config["agent_permissions"]["workspace_uris"], [self.root.as_uri(), second.as_uri()])
+        outside = self.tmp / "unselected"
+        outside.mkdir()
+        register(outside, desktop=True)
+
+        def tick():
+            with patch.dict(os.environ, FAKE_AGY_ID="unique", FAKE_AUTH="api_key"):
+                return subprocess.run(
+                    [config["command"], *config["args"], "--once"],
+                    cwd=folder,
+                    text=True,
+                    check=True,
+                    capture_output=True,
+                    timeout=20,
+                )
+
+        tick()
+        first = self.store("antigravity")
+        other = self.stack.enter_context(contextlib.closing(Store(second, "antigravity")))
+        self.assertNotEqual(first.run("chat")["session"], other.run("chat")["session"])
+        first_job = self.task("antigravity")
+        second_job = call(
+            "codex",
+            "request_task",
+            {
+                "project": str(second),
+                "files": ["Game.cs"],
+                "request": "independent",
+                "kind": "qa",
+                "to": "antigravity",
+            },
+        )["jobs"][0]["id"]
+        tick()
+        sent = {row[1]: row[2] for row in self.logs("agy") if row[0] == "send-message"}
+        self.assertEqual(len(sent), 2)
+        self.assertIn(first_job, sent[first.run("chat")["session"]])
+        self.assertIn(second_job, sent[other.run("chat")["session"]])
+        self.assertNotIn(first_job, sent[other.run("chat")["session"]])
+        first.run("unregister")
+        other.run("retry", job_id=second_job)
+        tick()
+        self.assertIn(second_job, self.logs("agy")[-1][-1])
+        self.assertEqual(len(self.logs("agy")), 5)
+        with contextlib.closing(Store(outside, "antigravity")) as unused:
+            self.assertEqual(unused.run("chat")["phase"], "new")
 
     def test_resume_mismatch_never_runs_or_replaces_a_thread(self):
         store = self.store("codex")

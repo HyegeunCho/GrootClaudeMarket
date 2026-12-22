@@ -6,7 +6,7 @@
 
 | 플러그인 | 설명 | 구성 요소 |
 |---------|------|----------|
-| [`agent-bridge`](plugins/agent-bridge/README.md) | Codex·Claude Code·Antigravity 사이에 구현, 리뷰, QA를 배정하고 수정 및 재검증을 자동으로 진행 | skill, MCP, monitor, sidecar |
+| [`agent-bridge`](plugins/agent-bridge/README.md) | 여러 프로젝트에서 Codex·Claude Code·Antigravity가 업무를 자동 수신하고 구현·검토·QA·재검증을 진행 | skill, MCP, hooks, monitor, sidecar |
 | `clean-architecture-ddd` | 클린 아키텍처와 DDD 기반 Feature 구현 지침 | skills, commands |
 | `workflow-documenter` | 작업 워크플로우를 마크다운으로 문서화 | skills, agents |
 | `atomic-decomposition` | 기획·구현 의도를 Layer(L0~L4)와 Atom(1문서 1결정) 단위로 분해하여 문서화하고 책으로 엮음 | skills, commands |
@@ -15,7 +15,7 @@
 
 ### agent-bridge
 
-세 데스크톱에서 같은 로컬 프로젝트를 열어 사용합니다. 공식 앱이 각각 인증을 담당하며 GameOps나 별도 API 키가 필요 없습니다. 작업 내용과 결과는 프로젝트별로 관리하고 수정 단계에서 파일 점유와 검토 대상 버전을 확인합니다.
+1.2.0은 여러 로컬 프로젝트의 수신함과 권한을 분리하고 현재 작업 폴더에 맞는 프로젝트를 찾습니다. Claude Desktop의 구독 로그인으로 자동 수신하려면 등록한 폴더의 로컬 Code 세션에서 `agent-bridge connect`를 한 번 보냅니다. GameOps나 별도 API 키가 필요 없습니다.
 
 플러그인 설치 후 사용할 폴더를 명시적으로 등록하세요. [설치·자동 수신·중단·보관 정책](plugins/agent-bridge/README.md)을 참고하세요.
 
