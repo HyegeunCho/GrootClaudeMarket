@@ -1,6 +1,7 @@
 """Opt-in, project-scoped desktop sessions driven by the Antigravity App sidecar."""
 
 import contextlib
+import errno
 import json
 import os
 import re
@@ -23,16 +24,33 @@ ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, 
 @contextlib.contextmanager
 def exclusive(root, agent):
     """The OS releases this lock on process exit. Never hold a SQLite transaction across an app call."""
-    require(os.name == "posix", "Desktop mode requires macOS or Linux")
-    import fcntl
+    with (db_path(root).parent / (agent + ".lock")).open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
 
-    with (db_path(root).parent / (agent + ".lock")).open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            yield False
+            # Windows can lock a byte beyond EOF. All receivers reserve the same byte.
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
         else:
-            yield True
+            import fcntl
+
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+            else:
+                yield True
 
 
 def label(store):

@@ -6,7 +6,7 @@
 
 | 플러그인 | 설명 | 구성 요소 |
 |---------|------|----------|
-| [`agent-bridge`](plugins/agent-bridge/README.md) | 여러 프로젝트에서 Codex·Claude Code·Antigravity가 업무를 자동 수신하고 구현·검토·QA·재검증을 진행 | skill, MCP, hooks, monitor, sidecar |
+| [`agent-bridge`](plugins/agent-bridge/README.md) | 여러 프로젝트에서 Codex·Claude Code·Antigravity가 업무를 자동 수신하고 구현·검토·QA·재검증 진행, Codex 모델·effort 지정 및 GameOps 연동 | skill, MCP, hooks, monitor, sidecar |
 | `clean-architecture-ddd` | 클린 아키텍처와 DDD 기반 Feature 구현 지침 | skills, commands |
 | `workflow-documenter` | 작업 워크플로우를 마크다운으로 문서화 | skills, agents |
 | `atomic-decomposition` | 기획·구현 의도를 Layer(L0~L4)와 Atom(1문서 1결정) 단위로 분해하여 문서화하고 책으로 엮음 | skills, commands |
@@ -15,7 +15,7 @@
 
 ### agent-bridge
 
-1.2.0은 여러 로컬 프로젝트의 수신함과 권한을 분리하고 현재 작업 폴더에 맞는 프로젝트를 찾습니다. Claude Desktop의 구독 로그인으로 자동 수신하려면 등록한 폴더의 로컬 Code 세션에서 `agent-bridge connect`를 한 번 보냅니다. GameOps나 별도 API 키가 필요 없습니다.
+1.3.0은 Codex 요청별 모델과 추론 강도 지정, GameOps 발신 전용 연동을 지원합니다. Claude Desktop과 Antigravity는 앱 세션 설정을 따릅니다. 여러 로컬 프로젝트의 수신함과 권한을 분리하고 현재 작업 폴더에 맞는 프로젝트를 찾습니다. Claude Desktop의 구독 로그인으로 자동 수신하려면 등록한 폴더의 로컬 Code 세션에서 `agent-bridge connect`를 한 번 보냅니다. 세 앱 간 직접 위임에는 GameOps나 별도 API 키가 필요 없습니다.
 
 플러그인 설치 후 사용할 폴더를 등록하세요. **새 프로젝트는 기본적으로 쓰기를 허용합니다.** 읽기 전용으로 등록하려면 `init`에 `--read-only`를 붙이세요. 기존 프로젝트는 [쓰기 권한 변경 방법](plugins/agent-bridge/README.md#프로젝트별-쓰기-권한)을 따라 수신 설정을 유지하면서 쓰기만 끄거나 켤 수 있습니다.
 

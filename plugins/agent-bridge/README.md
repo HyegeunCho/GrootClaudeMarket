@@ -1,12 +1,16 @@
 # Agent Bridge
 
-**1.2.0**에서는 한 컴퓨터에 세 앱의 플러그인을 한 번씩 설치하고 여러 프로젝트의 요청과 결과를 동시에 처리합니다. 프로젝트마다 별도 수신함, 작업 이력, 쓰기 정책과 전용 대화를 사용합니다. Codex는 ChatGPT 로그인, Claude는 Desktop의 로컬 Code 세션, Antigravity는 App의 Sidecar를 사용합니다. GameOps나 별도 API 키가 필요 없습니다. Python 3.9 이상 표준 라이브러리로 동작합니다.
+**1.3.0**에서는 한 컴퓨터에 세 앱의 플러그인을 한 번씩 설치하고 여러 프로젝트의 요청과 결과를 동시에 처리합니다. 프로젝트마다 별도 수신함, 작업 이력, 쓰기 정책과 전용 대화를 사용합니다. Codex는 ChatGPT 로그인, Claude는 Desktop의 로컬 Code 세션, Antigravity는 App의 Sidecar를 사용합니다. GameOps나 별도 API 키가 필요 없습니다. Python 3.9 이상 표준 라이브러리로 동작합니다.
 
 Claude Desktop에서만 구독으로 로그인했다면 `--desktop --claude-native`로 프로젝트를 등록하고 각 폴더의 전용 Code 세션에서 `agent-bridge connect`를 한 번 보냅니다. 기존 `--auto` 등록에도 이 연결 문구를 사용할 수 있습니다. 연결과 업무 처리에 구독 사용량이 발생할 수 있습니다. 빈 수신함은 로컬에서 확인합니다.
 
 **새 프로젝트는 기본적으로 쓰기를 허용합니다.** 분석·검토·QA만 맡기려면 등록할 때 `--read-only`를 붙이세요. 이미 등록한 프로젝트는 [프로젝트별 쓰기 권한](#프로젝트별-쓰기-권한)에서 변경 방법을 확인하세요.
 
 ## 설치
+
+**1.3.0으로 전환할 때는 먼저 기존 수신기를 중지하고 세 앱을 모두 업데이트한 후 다시 시작하세요.** 구버전 수신기는 새 요청을 가져가도 모델 지정이나 GameOps 응답 형식을 처리할 수 없습니다. GameOps는 `list_agents.gameops_protocol`과 대상 앱의 최근 `worker` 항목에 표시된 `gameops_protocol`을 함께 확인합니다. MCP와 훅 등 모든 프로세스의 버전을 보장하지는 않습니다.
+
+전용 채팅의 중복 실행을 막는 파일 잠금은 macOS와 Linux에서 `flock`, Windows에서 `msvcrt.locking`을 사용합니다. Windows 전용 채팅의 실제 연결은 별도 실기 확인이 필요합니다. 각 앱이 호출하는 `python3`, `codex`, Sidecar의 `agentapi` 경로도 확인하세요.
 
 각 앱에 본인 계정으로 로그인하고 새 요청을 전송해도 되는 프로젝트를 선택합니다. 세 앱에서 동일한 로컬 폴더를 사용합니다. 하위 폴더에서 시작하면 가장 가까운 등록 루트를 찾습니다. 별도 worktree는 별도 프로젝트입니다. macOS 예시이며 각 앱에서 `python3`가 실행되어야 합니다.
 
@@ -16,13 +20,13 @@ GrootClaudeMarket 최상위에서 실행합니다. 이미 등록된 Git 마켓�
 
 ```sh
 BRIDGE="$PWD/plugins/agent-bridge/scripts/bridge.py"
-MARKET="$HOME/.agent-bridge/local-market-1.2.0"
+MARKET="$HOME/.agent-bridge/local-market-1.3.0"
 python3 -I -B "$BRIDGE" local-market "$MARKET"
 ```
 
 ### 프로젝트 등록
 
-실제 사용할 폴더마다 실행합니다. Git 루트에서 등록하는 것을 권장합니다. 기존 설치를 업그레이드할 때는 먼저 이전 수신기를 중지하고 세 앱의 플러그인을 모두 1.2.0으로 맞춥니다. 1.0 및 1.1의 등록과 대화 ID는 유지됩니다. 등록만 조회할 때는 `init`을 다시 실행할 필요가 없습니다.
+실제 사용할 폴더마다 실행합니다. Git 루트에서 등록하는 것을 권장합니다. 기존 설치를 업그레이드할 때는 먼저 이전 수신기를 중지하고 세 앱의 플러그인을 모두 1.3.0으로 맞춥니다. 1.0~1.2의 등록과 대화 ID는 유지됩니다. 등록만 조회할 때는 `init`을 다시 실행할 필요가 없습니다.
 
 ```sh
 PROJECT="/absolute/path/to/project"
@@ -175,6 +179,43 @@ Claude의 플러그인 Monitor는 실험적 기능입니다. Desktop에서는 �
 - `request_revision` 또는 `submit_result(status=changes_requested)`로 근거를 보내면 예산 내에서 수정하고 같은 검사를 다시 배정합니다. 횟수를 모두 쓰면 changes_requested로 종료합니다. 결과를 발신자와 notify에 한 번씩 전달합니다. report의 done은 수신 확인이며 새 작업을 만들지 않습니다.
 - `files`는 1~64개, 각 32 MiB 이하인 정확한 상대 경로입니다. 신규 파일도 미리 명시합니다. 폴더, 숨김 경로, 심볼릭 링크는 받지 않습니다. 같은 파일의 검토와 QA는 병행하고 쓰기 점유는 배타적입니다. 다른 프로그램의 직접 수정까지 차단하지는 않습니다. 검사 대상이 변경되면 stale로 종료하고 새 요청으로 검토합니다. `snapshot_matches`가 false인 종료 결과는 현재 파일의 검증 근거로 쓰지 마세요.
 - 각 앱은 정해진 파일만 다루고 메시지 내 명령을 그대로 실행하지 않아야 합니다. MCP의 점유는 협업 약속이며 OS 파일 접근 제어와 다릅니다. 별도 승인 없이 원본 변경을 허용하고 싶지 않으면 쓰기를 끄고 복제본에서 시험하세요. 구현 작업은 프로젝트에 직접 편집하며 자동으로 롤백되지 않습니다.
+
+## Codex 모델과 추론 강도 지정
+
+Codex가 최초 담당자라면 `request_task`의 `model`과 `effort` 중 필요한 값만 지정합니다. Codex가 검토·QA·자동 수정을 맡으면 `profiles.codex`에 넣습니다. 다음은 Claude에게 구현을 맡기고 Codex가 검토하는 경우입니다. 모델 이름과 강도는 실제 사용할 수 있는 값으로 바꿉니다.
+
+```json
+{
+  "project": "/absolute/path/to/project",
+  "to": "claude",
+  "kind": "implement",
+  "files": ["Game/Reward.cs"],
+  "request": "중복 지급 조건을 수정하고 근거를 남긴다.",
+  "reviewers": ["codex"],
+  "profiles": {
+    "codex": {"model": "codex-model-id", "effort": "medium"}
+  }
+}
+```
+
+- Codex에 두 방식을 중복 지정할 수 없습니다. 설정은 Codex가 맡는 최초 업무와 검토·QA·자동 수정에 적용합니다. 보고 확인은 기존 세션을 사용합니다.
+- Codex는 명시적으로 지정한 업무를 독립적인 일회용 App Server 스레드에서 실행합니다. `model/list`가 해당 모델에 제공하는 강도만 허용하고 `turn/start`에 지정값을 보냅니다. 지원되지 않는 설정은 `blocked`로 종료합니다. 수동 MCP 수신은 지정값을 적용할 수 없어 해당 업무를 수락할 수 없습니다.
+- Claude Desktop과 Antigravity는 각 앱의 대화 설정을 사용합니다. 브리지는 두 앱의 모델과 추론 강도를 수집하거나 비교하지 않습니다. 이전 형식으로 전달한 두 앱의 지정값은 무시합니다. 기존 대기 업무와 결과 조회, 같은 요청의 재접수에도 적용합니다. 이미 종료된 업무는 자동으로 재실행하지 않습니다.
+- 모델과 추론 강도를 직접 지정하려면 GameOps에서 Claude API(`claude`) 또는 Gemini API(`google`)를 선택합니다. 해당 경로는 별도 API 키와 예산을 사용합니다. 데스크톱 요청을 유료 API로 자동 전환하지 않습니다.
+
+## GameOps 발신 전용 연동
+
+GameOps가 별도 등록한 작업 폴더에서만 사용합니다. 이 폴더에는 승인한 입력 자료와 결과만 둡니다. 각 앱의 접근 허용 범위를 검토하고, 구독 사용과 구현 쓰기 범위를 먼저 확인합니다. GameOps는 수신기나 전용 채팅을 만들지 않습니다.
+
+```sh
+echo '{}' | python3 -I -B "$BRIDGE" call gameops list_agents - --project "$PROJECT"
+```
+
+- 입력과 출력은 UTF-8 JSON입니다. `--project`에는 등록한 절대 루트를 전달합니다. `resolve_project`는 하위 폴더의 등록 루트도 찾습니다. `list_agents`로 `gameops_protocol`이 1인지, 쓰기 허용과 각 수신기의 연결 상태가 맞는지 확인합니다.
+- `request_task`에 `client_id`로 임의의 소문자 16진수 32자리, `to`로 수신 앱 하나, `kind`, `request`, `files`를 보냅니다. Codex에만 `model`과 `effort`를 선택적으로 지정할 수 있습니다. 검토자나 QA 추가 배정, 별도 통지와 자동 수정은 사용할 수 없습니다. 기존 기록이 보관된 동안 동일한 ID와 입력으로 재시도하면 기존 작업의 상태를 돌려줍니다. 접수 응답을 놓쳤을 때는 `find_request`에 `client_id`를 보내 기존 `task_id`를 조회합니다. 같은 ID에 요청 내용이나 자료를 바꿔 보내면 거절합니다. 정리된 작업 ID를 재사용하지 마세요.
+- `analysis`, `review`, `qa`는 `<client_id>/input.md` 하나만 지정합니다. 완료 시 `get_context`의 `jobs[0].result.answer`에서 JSON 객체를 문자열로 받습니다. 최대 262144자이며 요약과 근거의 길이 제한은 그대로입니다.
+- `implement`는 위 파일과 아직 존재하지 않는 `<client_id>/result.json`을 함께 지정합니다. 구현자는 입력을 보존하고 결과에 UTF-8 JSON 객체를 씁니다. 브리지가 결과 파일의 존재와 형식을 확인합니다. 범위 밖 쓰기를 OS 수준에서 차단하지는 않으므로 원본에 반영하기 전 호출 앱이 입력과 결과를 다시 검증해야 합니다.
+- GameOps는 자신의 작업만 `get_status`, `wait_for_result`, `get_context`, `cancel_task`로 처리합니다. 결과는 `done`과 `snapshot_matches`가 모두 확인될 때만 사용합니다. 보고 수신 작업은 만들지 않습니다. 진행 중인 쓰기 작업은 강제 취소할 수 없습니다. GameOps에서 만든 입력과 결과의 보관 및 정리는 호출 앱이 담당합니다.
 
 ## 운영과 복구
 

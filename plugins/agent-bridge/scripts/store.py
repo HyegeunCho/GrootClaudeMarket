@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -12,6 +13,12 @@ import unicodedata
 from pathlib import Path
 
 AGENTS = ("codex", "claude", "antigravity")
+GAMEOPS = "gameops"
+SENDER_TOOLS = frozenset((
+    "resolve_project", "list_agents", "request_task", "get_status", "get_context",
+    "wait_for_result", "cancel_task", "find_request",
+))
+ANSWER_LIMIT = 256 * 1024
 KINDS = ("implement", "review", "qa", "analysis")
 RESULTS = ("done", "changes_requested", "blocked")
 LEASE = 1800
@@ -28,6 +35,9 @@ REGISTRATION = """CREATE TABLE IF NOT EXISTS registration(
 LISTENER = """CREATE TABLE IF NOT EXISTS claude_listener(
  id INTEGER PRIMARY KEY CHECK(id=1), session TEXT NOT NULL, state TEXT NOT NULL,
  waiter TEXT, updated INTEGER NOT NULL)"""
+OPTIONS = """CREATE TABLE IF NOT EXISTS request_options(
+ task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+ client_id TEXT UNIQUE, input_snapshot TEXT, agent TEXT, kind TEXT, profiles TEXT NOT NULL)"""
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(
  id INTEGER PRIMARY KEY CHECK(id=1), root TEXT, automatic INTEGER, writable INTEGER, cleaned INTEGER);
@@ -124,7 +134,7 @@ def projects(fixed=None):
 
 
 def upgrade(con):
-    for schema in (CHATS, REGISTRATION, LISTENER):
+    for schema in (CHATS, REGISTRATION, LISTENER, OPTIONS):
         con.execute(schema)
     # 1.0 and 1.1 databases represented active registrations.
     con.execute("INSERT OR IGNORE INTO registration(id,active,generation) VALUES(1,1,?)", (ident(),))
@@ -254,9 +264,42 @@ def current_snapshot(root, files):
         return None
 
 
+def check_json_object(value):
+    def invalid_constant(_):
+        raise ValueError("Invalid JSON number")
+
+    try:
+        parsed = json.loads(value, parse_constant=invalid_constant)
+    except (ValueError, RecursionError):
+        raise ValueError("Expected a GameOps JSON object") from None
+    require(isinstance(parsed, dict), "Expected a GameOps JSON object")
+
+
+def gameops_input(root, client_id, kind, files):
+    require(isinstance(client_id, str) and re.fullmatch("[a-f0-9]{32}", client_id), "Invalid client_id")
+    source = client_id + "/input.md"
+    scope = [source]
+    if kind == "implement":
+        scope.append(client_id + "/result.json")
+    require(files == scope, "Unexpected GameOps file scope")
+    path = root / source
+    require(path.is_file() and path.stat().st_nlink == 1, "Expected a private GameOps input.md")
+    return snapshot(root, [source])
+
+
+def codex_profiles(profiles):
+    """Accept legacy session hints without persisting, comparing or exposing them."""
+    require(isinstance(profiles, dict) and profiles.keys() <= set(AGENTS), "Unknown profile")
+    for name in ("claude", "antigravity"):
+        if name in profiles:
+            item = profiles[name]
+            require(isinstance(item, dict) and item.keys() <= {"model", "effort"}, "Unknown profile field")
+    return {"codex": profiles["codex"]} if "codex" in profiles else {}
+
+
 class Store:
     def __init__(self, project, agent):
-        require(agent in AGENTS, "Unknown agent")
+        require(agent in (*AGENTS, GAMEOPS), "Unknown agent")
         self.agent = agent
         self.root = Path(project).resolve(strict=True)
         db = db_path(self.root)
@@ -281,6 +324,7 @@ class Store:
         self.db.close()
 
     def run(self, method, **args):
+        require(self.agent != GAMEOPS or method in SENDER_TOOLS, "GameOps is sender-only")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.now = int(time.time())
@@ -335,32 +379,50 @@ class Store:
             f.write(content + "\n")
 
     def heartbeat(self, channel):
-        self.db.execute(
+        changed = self.db.execute(
             """INSERT INTO presence VALUES(?,?,?) ON CONFLICT(agent,channel)
                            DO UPDATE SET seen=excluded.seen WHERE seen<=excluded.seen-30""",
             (self.agent, channel, self.now),
         )
+        # Old receivers write only 'worker'. Pair the capability with that exact heartbeat,
+        # without changing the three-column format used by older installations.
+        if channel == "worker" and changed.rowcount:
+            self.db.execute("INSERT OR REPLACE INTO presence VALUES(?, 'worker-v1', ?)", (self.agent, self.now))
 
     def list_agents(self):
         listener = self.listener()
         if listener and listener["state"] == "waiting" and self.now - listener["updated"] >= 90:
             listener["state"] = "offline"
+        chats = {
+            r.pop("agent"): r
+            for r in self.rows("SELECT agent,session,phase,updated,error FROM chats WHERE enabled=1")
+        }
         return {
             "project": str(self.root),
+            "gameops_protocol": 1,
             "claude_native": self.native_only,
             "claude_listener": listener,
             "automatic": bool(self.config["automatic"]),
-            "desktop": bool(self.chat()),
-            "chats": {
-                r.pop("agent"): r
-                for r in self.rows("SELECT agent,session,phase,updated,error FROM chats WHERE enabled=1")
-            },
+            "desktop": bool(self.config["automatic"] and chats),
+            "chats": chats,
             "allow_write": bool(self.config["writable"]),
             "agents": {
-                a: self.rows("SELECT channel,seen FROM presence WHERE agent=? AND seen>?", a, self.now - 90)
+                a: self.rows(
+                    """SELECT p.channel,p.seen,EXISTS(
+                           SELECT 1 FROM presence v WHERE p.channel='worker' AND v.agent=p.agent
+                           AND v.channel='worker-v1' AND v.seen=p.seen) AS gameops_protocol
+                       FROM presence p WHERE p.agent=? AND p.seen>? AND p.channel!='worker-v1'""",
+                    a, self.now - 90,
+                )
                 for a in AGENTS
             },
         }
+
+    def job_profile(self, job):
+        if job["agent"] != "codex" or job["kind"] == "report":
+            return {}
+        rows = self.rows("SELECT profiles FROM request_options WHERE task=?", job["task"])
+        return json.loads(rows[0]["profiles"]).get("codex", {}) if rows else {}
 
     def chat(self):
         rows = self.rows("SELECT * FROM chats WHERE agent=? AND enabled=1", self.agent)
@@ -497,14 +559,13 @@ class Store:
             (ident(), task["id"], task["revision"], agent, kind),
         )
 
-    def request_task(self, to, kind, request, files, reviewers=None, qa=None, max_revisions=0, notify=None):
+    def request_task(
+        self, to, kind, request, files, reviewers=None, qa=None, max_revisions=0, notify=None,
+        client_id=None, model=None, effort=None, profiles=None,
+    ):
         require(to in AGENTS and kind in KINDS, "Unknown agent or task kind")
         require(isinstance(request, str) and 0 < len(request.strip()) <= 12000, "Invalid request")
         require(type(max_revisions) is int and 0 <= max_revisions <= 3, "Choose 0–3 revisions")
-        require(
-            self.config["writable"] or (kind != "implement" and max_revisions == 0),
-            "Project is read-only. Implementation and automatic revisions are disabled.",
-        )
         checks = [] if kind == "implement" else [(to, kind)]
         for recipients, role in ((reviewers, "review"), (qa, "qa")):
             if recipients is not None:
@@ -519,9 +580,58 @@ class Store:
             isinstance(notify, list) and all(a in AGENTS for a in notify), "Invalid notification recipients"
         )
         files = paths(self.root, files)
+        builder = to if kind == "implement" else self.agent
+        eligible = {to, *(agent for agent, _ in checks)}
+        if max_revisions:
+            eligible.add(builder)
+        profiles = codex_profiles(profiles or {})
+        if to == "codex" and (model is not None or effort is not None):
+            require(to not in profiles, "Specify the primary agent profile only once")
+            profiles[to] = {k: v for k, v in (("model", model), ("effort", effort)) if v is not None}
+        require(profiles.keys() <= eligible.intersection(AGENTS), "Profile for an unassigned agent")
+        for profile in profiles.values():
+            require(
+                isinstance(profile, dict) and profile and profile.keys() <= {"model", "effort"}
+                and all(isinstance(v, str) and re.fullmatch(r"[a-zA-Z0-9._:\[\]-]{1,128}", v)
+                        for v in profile.values()),
+                "Invalid model or effort",
+            )
+            # Codex advertises effort levels per model. Only its receiving App Server
+            # can decide which levels are supported by the signed-in account.
+            if "effort" in profile:
+                require(re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", profile["effort"]), "Invalid effort")
+        encoded_profiles = json.dumps(profiles, sort_keys=True)
+        input_snapshot = None
+        if self.agent == GAMEOPS:
+            require(not (max_revisions or reviewers or qa or notify), "GameOps supports one assignment only")
+            input_snapshot = gameops_input(self.root, client_id, kind, files)
+            # BEGIN IMMEDIATE makes the lookup and insert atomic across concurrent callers.
+            rows = self.rows(
+                """SELECT t.id,t.request,o.input_snapshot,o.agent,o.kind,o.profiles
+                   FROM request_options o JOIN tasks t ON t.id=o.task
+                   WHERE o.client_id=? AND t.owner=?""",
+                client_id, GAMEOPS,
+            )
+            if rows:
+                previous = rows[0]
+                key = previous.pop("id")
+                previous["profiles"] = codex_profiles(json.loads(previous["profiles"]))
+                require(
+                    previous == dict(request=request, input_snapshot=input_snapshot, agent=to,
+                                     kind=kind, profiles=profiles),
+                    "client_id reused with different request data",
+                )
+                return self.get_status(key)
+            if kind == "implement":
+                require(not (self.root / files[1]).exists(), "GameOps result already exists")
+        else:
+            require(client_id is None, "client_id is reserved for GameOps")
+        require(
+            self.config["writable"] or (kind != "implement" and max_revisions == 0),
+            "Project is read-only. Implementation and automatic revisions are disabled.",
+        )
         key = ident()
         digest = snapshot(self.root, files)
-        builder = to if kind == "implement" else self.agent
         self.db.execute(
             "INSERT INTO tasks VALUES(?,?,?,?,?,?,?,1,?,?,'running',?,?)",
             (
@@ -538,6 +648,11 @@ class Store:
                 self.now,
             ),
         )
+        if client_id or profiles:
+            self.db.execute(
+                "INSERT INTO request_options VALUES(?,?,?,?,?,?)",
+                (key, client_id, input_snapshot, to, kind, encoded_profiles),
+            )
         task = self.task(key)
         if kind == "implement":
             self.enqueue(task, builder, kind)
@@ -561,7 +676,7 @@ class Store:
             (key,),
         )
         self.db.execute("DELETE FROM locks WHERE job IN (SELECT id FROM jobs WHERE task=?)", (key,))
-        if state != "cancelled":
+        if state != "cancelled" and task["owner"] != GAMEOPS:
             for recipient in dict.fromkeys([task["owner"], *task["notify"]]):
                 self.enqueue(task, recipient, "report")
 
@@ -588,13 +703,29 @@ class Store:
                 )
                 self.db.execute("DELETE FROM locks WHERE job=?", (job["id"],))
 
+    def find_request(self, client_id):
+        # Recover a lost submission receipt without scheduling or charging for another request.
+        require(self.agent == GAMEOPS and re.fullmatch(r"[0-9a-f]{32}", client_id), "Invalid client ID")
+        rows = self.rows(
+            """SELECT o.task FROM request_options o JOIN tasks t ON t.id=o.task
+               WHERE o.client_id=? AND t.owner=?""",
+            client_id, GAMEOPS,
+        )
+        return {"task_id": rows[0]["task"] if rows else None}
+
     def get_status(self, task_id):
         task = self.task(task_id)
+        require(self.agent != GAMEOPS or task["owner"] == GAMEOPS, "No matching record")
         jobs = self.rows(
             """SELECT id,agent,kind,revision,state,expires,attempts,error,finished
                             FROM jobs WHERE task=? ORDER BY rowid""",
             task_id,
         )
+        options = self.rows("SELECT profiles FROM request_options WHERE task=?", task_id)
+        codex = json.loads(options[0]["profiles"]).get("codex", {}) if options else {}
+        for job in jobs:
+            if job["agent"] == "codex" and job["kind"] != "report":
+                job.update(codex)
         return {k: task[k] for k in ("id", "state", "revision", "max_revisions", "snapshot", "owner")} | {
             "jobs": jobs
         }
@@ -644,9 +775,14 @@ class Store:
             for p in task["files"]
         )
 
-    def claim_task(self, job_id):
+    def claim_task(self, job_id, native_codex=False):
         job = self.one("SELECT * FROM jobs WHERE id=? AND agent=? AND state='queued'", job_id, self.agent)
         task = self.task(job["task"])
+        profile = self.job_profile(job)
+        require(
+            not profile or native_codex,
+            "Selected Codex model or effort requires the App Server receiver",
+        )
         require(self.available(task, job), "File reserved or writing disabled")
         if job["kind"] != "report":
             if task["snapshot"] != current_snapshot(self.root, task["files"]):
@@ -682,10 +818,13 @@ class Store:
         self.db.execute("UPDATE jobs SET expires=? WHERE id=?", (self.now + LEASE, job_id))
         return {"expires": self.now + LEASE}
 
-    def submit_result(self, job_id, token, status, summary, evidence=""):
+    def submit_result(self, job_id, token, status, summary, evidence="", answer=None):
         job = self.active(job_id, token)
         task = self.task(job["task"])
         role = job["kind"]
+        if self.agent == "claude" and (self.listener() or {}).get("state") == "notified":
+            # The next Stop hook can arrive after the sender has queued its follow-up.
+            self.heartbeat("worker")
         require(
             status in RESULTS
             and isinstance(summary, str)
@@ -700,7 +839,18 @@ class Store:
             require(status != "changes_requested", "Use blocked for an incomplete implementation")
         if role in ("qa", "review") and status != "blocked":
             require(evidence.strip(), "Provide review or test evidence")
-        result = json.dumps({"status": status, "summary": summary, "evidence": evidence}, ensure_ascii=False)
+        details = {"status": status, "summary": summary, "evidence": evidence}
+        read_answer = task["owner"] == GAMEOPS and role != "implement"
+        if answer is not None:
+            require(
+                read_answer and isinstance(answer, str) and len(answer) <= ANSWER_LIMIT,
+                "Unexpected or oversized GameOps answer",
+            )
+            check_json_object(answer)
+            details["answer"] = answer
+        elif read_answer and status == "done":
+            raise ValueError("A GameOps read-only result needs a JSON answer")
+        result = json.dumps(details, ensure_ascii=False)
         self.db.execute(
             """UPDATE jobs SET state=?,result=?,finished=?,token=NULL,expires=NULL
                            WHERE id=?""",
@@ -710,12 +860,20 @@ class Store:
         self.db.execute("UPDATE tasks SET updated=? WHERE id=?", (self.now, task["id"]))
         if role == "report":
             return self.get_status(task["id"])
+        current = current_snapshot(self.root, task["files"])
+        if task["owner"] == GAMEOPS and role == "implement" and current:
+            initial = self.one("SELECT input_snapshot FROM request_options WHERE task=?", task["id"])
+            if current_snapshot(self.root, task["files"][:1]) != initial["input_snapshot"]:
+                current = None
+            elif status == "done":
+                output = self.root / task["files"][1]
+                require(output.is_file() and output.stat().st_nlink == 1, "Missing or linked GameOps result")
+                check_json_object(output.read_text(encoding="utf8"))
         self.export(
             task["id"],
             f"v{job['revision']}-{role}-{self.agent}-{job_id}.md",
             f"# {role} · {status}\n\n{summary}\n\n{evidence}",
         )
-        current = current_snapshot(self.root, task["files"])
         if not current or (role != "implement" and current != task["snapshot"]):
             self.finish(task, "stale")
         elif status == "blocked":
@@ -790,11 +948,12 @@ class Store:
             task = self.task(job["task"])
             if not self.available(task, job):
                 continue
+            profile = self.job_profile(job)
             self.db.execute(
                 """UPDATE jobs SET attempts=attempts+1,notify_after=?,error=NULL WHERE id=?""",
                 (self.now + NOTIFY_DELAY, job["id"]),
             )
-            return {"job": job["id"], "task": job["task"], "kind": job["kind"]}
+            return {"job": job["id"], "task": job["task"], "kind": job["kind"], **profile}
         return None
 
     def delivery_error(self, job_id, message):

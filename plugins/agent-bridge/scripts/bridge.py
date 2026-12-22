@@ -20,6 +20,7 @@ from protocol import call, serve
 from receivers import codex_binary, dispatch
 from store import (
     AGENTS,
+    GAMEOPS,
     RegistrationEnded,
     Store,
     db_path,
@@ -123,7 +124,7 @@ def main():
         sub = init if name == "init" else commands.add_parser(name)
         sub.add_argument("--project", default=None if name == "mcp" else ".")
         if name in ("watch", "mcp", "call", "reset-chat"):
-            sub.add_argument("agent", choices=AGENTS)
+            sub.add_argument("agent", choices=(*AGENTS, GAMEOPS) if name == "call" else AGENTS)
         if name == "call":
             sub.add_argument("tool")
             sub.add_argument("arguments", nargs="?", default="{}", help="JSON object (use - for stdin)")
@@ -181,7 +182,7 @@ def execute(args):
     if args.command == "mcp":
         return serve(args.agent, root)
     if args.command == "init":
-        require(not args.desktop or os.name == "posix", "Desktop mode requires macOS or Linux")
+        require(not args.desktop or os.name in ("posix", "nt"), "Unsupported desktop platform")
         return register(root, args.auto, args.allow_write, args.desktop, args.claude_native)
     if args.command in ("resolve", "call", "status") or (args.command == "watch" and args.agent == "claude"):
         try:
@@ -191,7 +192,12 @@ def execute(args):
                 return
             raise
     if args.command == "call":
-        params = json.loads(sys.stdin.read() if args.arguments == "-" else args.arguments)
+        if args.agent == GAMEOPS:
+            require(args.arguments == "-", "Use stdin for GameOps requests")
+            require(Path(args.project).is_absolute(), "GameOps requires an absolute project path")
+            if args.tool != "resolve_project":
+                require(root == project_path(args.project), "Use the registered GameOps root")
+        params = json.loads(sys.stdin.buffer.read() if args.arguments == "-" else args.arguments)
         require(isinstance(params, dict), "Expected JSON object")
         if args.tool == "list_projects":
             return call(args.agent, args.tool, params, root)
@@ -254,6 +260,9 @@ def execute(args):
 
 
 if __name__ == "__main__":
+    # Pipes on Windows can otherwise use a legacy code page, corrupting JSON and Korean paths.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
     try:
         output = main()
         if output is not None:
