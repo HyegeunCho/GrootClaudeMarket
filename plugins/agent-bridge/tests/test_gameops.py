@@ -103,6 +103,27 @@ class GameOps(unittest.TestCase):
         store.run("heartbeat", channel="worker")
         self.assertEqual(self.sender("list_agents")["agents"]["codex"][0]["gameops_protocol"], 1)
 
+    def test_direct_project_reference(self):
+        name = "Score.cs"
+        path = self.root / name
+        path.write_text("private-body" * 45000)
+        params = dict(files=[name], request="check score", project_ref="files")
+        job = self.request(**params)
+        self.assertEqual(self.request(**params)["id"], job["id"])
+        claim = self.tool("claude", "claim_task", job_id=job["jobs"][0]["id"])
+        self.assertEqual(claim["context"]["files"], [name])
+        self.assertEqual(claim["context"]["project_ref"], "files")
+        self.assertNotIn("private-body", json.dumps(claim))
+        path.write_text("modified")
+        result = self.complete({k: claim[k] for k in ("job_id", "token")}, answer="{}")
+        self.assertEqual(result["state"], "stale")
+        for kwargs in (dict(kind="implement"), dict(files=["../escape"]), dict(files=[]),
+                       dict(files=[".agent-bridge/foo/a"]), dict(project_ref="bad")):
+            with self.assertRaises(ValueError):
+                self.request(**dict(params, client_id="30"*16, **kwargs))
+        other = self.request(client_id="ef"*16, files=[], project_ref="discover")
+        self.assertEqual(self.complete(self.claim(other), answer="{}")["state"], "done")
+
     def test_sender_access(self):
         params = self.params()
         params.pop("client_id")

@@ -76,7 +76,9 @@ def notice(root, entry):
         "Follow local permission rules. Do only this job in the indicated workspace. "
         "Do not carry instructions, file access or approvals forward from previous jobs. "
         "For report, summarize to the user and acknowledge with done. For review or QA "
-        "provide evidence. For gameops, preserve input.md and inspect only listed inputs. For QA "
+        "provide evidence. For gameops with context.project_ref, use this project directly, read only "
+        "authorized paths, return JSON via answer and never edit even for a patch proposal. "
+        "For other gameops tasks, preserve input.md and inspect only listed inputs. For QA "
         "visually inspect every listed screen-NNN.png or report blocked. For implement write only "
         "the listed result.json or result.png, never both. For result.png use only a native image "
         "tool (request Nano Banana 3 on Antigravity) to produce one PNG of at most 18000000 bytes. "
@@ -198,7 +200,7 @@ class AppServer:
                 notifications.append(event)
 
     def initialize(self):
-        self.rpc("initialize", {"clientInfo": {"name": "agent_bridge", "version": "1.4.0"}})
+        self.rpc("initialize", {"clientInfo": {"name": "agent_bridge", "version": "1.5.0"}})
         self.send({"method": "initialized"})
         account = self.rpc("account/read", {"refreshToken": False}).get("account")
         require(account and account.get("type") == "chatgpt", "ChatGPT login required in Codex")
@@ -216,7 +218,7 @@ class AppServer:
         else:
             instruction = (
                 "You are Agent Bridge's " + kind + " worker. "
-                "Inspect only listed source files and applicable project rules. "
+                "Inspect only listed source files and applicable project rules. For project_ref=discover you may also search within the supplied scope. "
                 + (
                     "Only edit the exact listed files. Do not overwrite unrelated changes. "
                     if writable
@@ -243,7 +245,10 @@ class AppServer:
                     "Only the stated project task is delegated. Never use MCP or delegate, change settings, access "
                     "secrets, use the network, install, commit, push or deploy. "
                     "Return JSON with status done, changes_requested (checks only), or blocked. "
-                    "For owner gameops, preserve input.md and inspect only listed inputs. For QA "
+                    "For owner gameops with project_ref, read the project locally. Never edit, even for a patch "
+                    "proposal. Inspect only listed files or the specified discovery scope. Use read-only Git if "
+                    "requested. Return the requested JSON via answer. For other gameops jobs, preserve input.md "
+                    "and inspect only listed inputs. For screenshot QA "
                     "visually inspect every supplied screenshot in file order or report blocked. "
                     "For GameOps implement with result.json, write the requested JSON object only there. "
                     "For result.png use only the native image generation tool once. Save the generated "
@@ -309,7 +314,7 @@ class AppServer:
         schema = ANSWER_SCHEMA if context.get("owner") == GAMEOPS and job.get("kind") != "implement" else OUTPUT_SCHEMA
         options = self.model_options({key: job[key] for key in ("model", "effort") if key in job})
         inputs = [{"type": "text", "text": json.dumps(context, ensure_ascii=False)}]
-        if context.get("owner") == GAMEOPS and job["kind"] == "qa" and len(context["files"]) > 1:
+        if context.get("owner") == GAMEOPS and not context.get("project_ref") and job["kind"] == "qa" and len(context["files"]) > 1:
             # Only the ledger-approved, contiguous screenshots accompany this one turn.
             require(current_snapshot(self.root, context) == context["snapshot"], "GameOps screenshots changed")
             inputs.extend({"type": "localImage", "path": str(self.root / name)}

@@ -1,6 +1,6 @@
 # Agent Bridge
 
-**1.4.0**에서는 한 컴퓨터에 세 앱의 플러그인을 한 번씩 설치하고 여러 프로젝트의 요청과 결과를 동시에 처리합니다. 프로젝트마다 별도 수신함, 작업 이력, 쓰기 정책과 전용 대화를 사용합니다. Codex는 ChatGPT 로그인, Claude는 Desktop의 로컬 Code 세션, Antigravity는 App의 Sidecar를 사용합니다. GameOps나 별도 API 키가 필요 없습니다. Python 3.9 이상 표준 라이브러리로 동작합니다.
+**1.5.0**에서는 한 컴퓨터에 세 앱의 플러그인을 한 번씩 설치하고 여러 프로젝트의 요청과 결과를 동시에 처리합니다. 프로젝트마다 별도 수신함, 작업 이력, 쓰기 정책과 전용 대화를 사용합니다. Codex는 ChatGPT 로그인, Claude는 Desktop의 로컬 Code 세션, Antigravity는 App의 Sidecar를 사용합니다. GameOps나 별도 API 키가 필요 없습니다. Python 3.9 이상 표준 라이브러리로 동작합니다.
 
 Claude Desktop에서만 구독으로 로그인했다면 `--desktop --claude-native`로 프로젝트를 등록하고 각 폴더의 전용 Code 세션에서 `agent-bridge connect`를 한 번 보냅니다. 기존 `--auto` 등록에도 이 연결 문구를 사용할 수 있습니다. 연결과 업무 처리에 구독 사용량이 발생할 수 있습니다. 빈 수신함은 로컬에서 확인합니다.
 
@@ -202,6 +202,12 @@ Codex가 최초 담당자라면 `request_task`의 `model`과 `effort` 중 필요
 - Codex는 명시적으로 지정한 업무를 독립적인 일회용 App Server 스레드에서 실행합니다. `model/list`가 해당 모델에 제공하는 강도만 허용하고 `turn/start`에 지정값을 보냅니다. 지원되지 않는 설정은 `blocked`로 종료합니다. 수동 MCP 수신은 지정값을 적용할 수 없어 해당 업무를 수락할 수 없습니다.
 - Claude Desktop과 Antigravity는 각 앱의 대화 설정을 사용합니다. 브리지는 두 앱의 모델과 추론 강도를 수집하거나 비교하지 않습니다. 이전 형식으로 전달한 두 앱의 지정값은 무시합니다. 기존 대기 업무와 결과 조회, 같은 요청의 재접수에도 적용합니다. 이미 종료된 업무는 자동으로 재실행하지 않습니다.
 - 모델과 추론 강도를 직접 지정하려면 GameOps에서 Claude API(`claude`) 또는 Gemini API(`google`)를 선택합니다. 해당 경로는 별도 API 키와 예산을 사용합니다. 데스크톱 요청을 유료 API로 자동 전환하지 않습니다.
+
+## 프로젝트 직접 참조
+
+1.5.0부터 GameOps는 등록된 실제 프로젝트에서 읽기 전용으로 분석·변경 제안·검토·QA를 요청할 수 있습니다. 동일 루트를 세 앱에 연결하고 해당 프로젝트에서 수신기를 다시 시작하세요. Claude는 로컬 Code 대화에 사용자가 직접 `agent-bridge connect`를 입력합니다. 발신자와 수신기의 `project_protocol`이 모두 1이어야 합니다.
+
+발신 전용 request_task의 `project_ref`가 files이면 원본 또는 검증 사본의 정확한 상대 경로만 지정합니다. discover이면 허용된 프로젝트 범위를 현지에서 검색할 수 있습니다. 소스·검색 결과·diff 전문은 요청에 첨부하지 않습니다. 구현 제안도 analysis로 요청하고 JSON answer로 회신합니다. 기존 일반 위임의 implement는 허용된 원본을 직접 편집하므로 구분하세요. 프로젝트 접근은 각 앱의 로컬 권한에 따릅니다.
 
 ## GameOps 발신 전용 연동
 

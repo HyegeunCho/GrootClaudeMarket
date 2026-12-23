@@ -210,8 +210,9 @@ def register(root, automatic=False, writable=None, desktop=False, claude_native=
     }
 
 
-def paths(root, files):
-    require(isinstance(files, list) and 1 <= len(files) <= 64, "Provide 1–64 project-relative files")
+def paths(root, files, *, project_ref=None):
+    low, high = (0 if project_ref == "discover" else 1), (256 if project_ref else 64)
+    require(isinstance(files, list) and low <= len(files) <= high, "Invalid number of project-relative files")
     result = []
     for name in files:
         require(
@@ -221,11 +222,15 @@ def paths(root, files):
             "Invalid file path",
         )
         parts = name.split("/")
-        require(all(p and not p.startswith(".") for p in parts), "Hidden or traversing paths are not allowed")
+        # Only the host-created review view is visible under the private artifact tree.
+        view = (project_ref == "files" and len(parts) >= 3 and parts[0] == HIDDEN
+                and re.fullmatch(r"proposal-[0-9a-f]{32}", parts[1]))
+        require(all(p and not p.startswith(".") for p in parts[1 if view else 0:]),
+                "Hidden or traversing paths are not allowed")
         path = root
         for part in parts:
             path /= part
-            require(not path.is_symlink(), "Symlink in task scope")
+            require(not path.is_symlink() and not getattr(path, "is_junction", lambda: False)(), "Symlink in task scope")
             if path.is_dir():
                 require(
                     not (path / ".git").exists() and not db_path(path).exists(),
@@ -242,10 +247,10 @@ def lock_key(name):
     return unicodedata.normalize("NFC", name).casefold()
 
 
-def snapshot(root, files, *, gameops=False):
+def snapshot(root, files, *, gameops=False, project_ref=None):
     digest = hashlib.sha256()
-    names = paths(root, files)
-    if gameops and names[-1].endswith(".png"):
+    names = paths(root, files, project_ref=project_ref)
+    if gameops and not project_ref and names[-1].endswith(".png"):
         # A media exchange may contain only its declared inputs and one optional output.
         folder = (root / names[0]).parent
         require(all(f.relative_to(root).as_posix() in names for f in folder.iterdir()),
@@ -271,7 +276,7 @@ def current_snapshot(root, task, *, source_only=False):
     # A renamed, inaccessible or replaced input invalidates the review without trapping its lease.
     try:
         files = task["files"][:1] if source_only else task["files"]
-        return snapshot(root, files, gameops=task["owner"] == GAMEOPS)
+        return snapshot(root, files, gameops=task["owner"] == GAMEOPS, project_ref=task.get("project_ref"))
     except (OSError, ValueError, RuntimeError):
         return None
 
@@ -416,6 +421,7 @@ class Store:
         # without changing the three-column format used by older installations.
         if channel == "worker" and changed.rowcount:
             self.db.execute("INSERT OR REPLACE INTO presence VALUES(?, 'worker-v1', ?)", (self.agent, self.now))
+            self.db.execute("INSERT OR REPLACE INTO presence VALUES(?, 'worker-project', ?)", (self.agent, self.now))
 
     def list_agents(self):
         listener = self.listener()
@@ -428,6 +434,7 @@ class Store:
         return {
             "project": str(self.root),
             "gameops_protocol": 1,
+            "project_protocol": 1,
             "claude_native": self.native_only,
             "claude_listener": listener,
             "automatic": bool(self.config["automatic"]),
@@ -438,8 +445,10 @@ class Store:
                 a: self.rows(
                     """SELECT p.channel,p.seen,EXISTS(
                            SELECT 1 FROM presence v WHERE p.channel='worker' AND v.agent=p.agent
-                           AND v.channel='worker-v1' AND v.seen=p.seen) AS gameops_protocol
-                       FROM presence p WHERE p.agent=? AND p.seen>? AND p.channel!='worker-v1'""",
+                           AND v.channel='worker-v1' AND v.seen=p.seen) AS gameops_protocol,
+                           EXISTS(SELECT 1 FROM presence v WHERE p.channel='worker' AND v.agent=p.agent
+                           AND v.channel='worker-project' AND v.seen=p.seen) AS project_protocol
+                       FROM presence p WHERE p.agent=? AND p.seen>? AND p.channel NOT IN ('worker-v1','worker-project')""",
                     a, self.now - 90,
                 )
                 for a in AGENTS
@@ -578,6 +587,10 @@ class Store:
         task = self.one("SELECT * FROM tasks WHERE id=?", task_id)
         for key in ("files", "checks", "notify"):
             task[key] = json.loads(task[key])
+        if task["owner"] == GAMEOPS:
+            stamp = self.one("SELECT input_snapshot FROM request_options WHERE task=?", task_id)["input_snapshot"]
+            if stamp and stamp.startswith("project:"):
+                task["project_ref"] = stamp.split(":")[1]
         return task
 
     def enqueue(self, task, agent, kind):
@@ -589,10 +602,14 @@ class Store:
 
     def request_task(
         self, to, kind, request, files, reviewers=None, qa=None, max_revisions=0, notify=None,
-        client_id=None, model=None, effort=None, profiles=None,
+        client_id=None, model=None, effort=None, profiles=None, project_ref=None,
     ):
         require(to in AGENTS and kind in KINDS, "Unknown agent or task kind")
-        require(isinstance(request, str) and 0 < len(request.strip()) <= 12000, "Invalid request")
+        if project_ref is not None:
+            require(self.agent == GAMEOPS and project_ref in ("files", "discover")
+                    and kind in ("analysis", "review", "qa"), "Project references are read-only GameOps jobs")
+        require(isinstance(request, str) and 0 < len(request.strip()) <= (131072 if project_ref else 12000),
+                "Invalid request")
         require(type(max_revisions) is int and 0 <= max_revisions <= 3, "Choose 0–3 revisions")
         checks = [] if kind == "implement" else [(to, kind)]
         for recipients, role in ((reviewers, "review"), (qa, "qa")):
@@ -607,8 +624,8 @@ class Store:
         require(
             isinstance(notify, list) and all(a in AGENTS for a in notify), "Invalid notification recipients"
         )
-        ordered = paths(self.root, files)
-        if self.agent == GAMEOPS and ordered[-1].endswith(".png"):
+        ordered = paths(self.root, files, project_ref=project_ref)
+        if self.agent == GAMEOPS and not project_ref and ordered[-1].endswith(".png"):
             require(ordered == files, "GameOps media files must be in sequence")
         files = ordered
         builder = to if kind == "implement" else self.agent
@@ -635,7 +652,13 @@ class Store:
         input_snapshot = None
         if self.agent == GAMEOPS:
             require(not (max_revisions or reviewers or qa or notify), "GameOps supports one assignment only")
-            input_snapshot = gameops_input(self.root, client_id, kind, files)
+            if project_ref:
+                require(isinstance(client_id, str) and re.fullmatch("[a-f0-9]{32}", client_id), "Invalid client_id")
+                input_snapshot = snapshot(self.root, files, gameops=True, project_ref=project_ref)
+            else:
+                input_snapshot = gameops_input(self.root, client_id, kind, files)
+            # Preserve the v1 table layout and bind the transport mode to retry identity.
+            receipt = f"project:{project_ref}:{input_snapshot}" if project_ref else input_snapshot
             # BEGIN IMMEDIATE makes the lookup and insert atomic across concurrent callers.
             rows = self.rows(
                 """SELECT t.id,t.request,t.files,o.input_snapshot,o.agent,o.kind,o.profiles
@@ -648,7 +671,7 @@ class Store:
                 key = previous.pop("id")
                 previous["profiles"] = codex_profiles(json.loads(previous["profiles"]))
                 require(
-                    previous == dict(request=request, files=json.dumps(files), input_snapshot=input_snapshot, agent=to,
+                    previous == dict(request=request, files=json.dumps(files), input_snapshot=receipt, agent=to,
                                      kind=kind, profiles=profiles),
                     "client_id reused with different request data",
                 )
@@ -683,7 +706,7 @@ class Store:
         if client_id or profiles:
             self.db.execute(
                 "INSERT INTO request_options VALUES(?,?,?,?,?,?)",
-                (key, client_id, input_snapshot, to, kind, encoded_profiles),
+                (key, client_id, receipt if client_id else None, to, kind, encoded_profiles),
             )
         task = self.task(key)
         if kind == "implement":
@@ -772,6 +795,7 @@ class Store:
         matches = task["snapshot"] == current_snapshot(self.root, task)
         return {
             **status,
+            **({"project_ref": task["project_ref"]} if "project_ref" in task else {}),
             "request": task["request"],
             "files": task["files"],
             "builder": task["builder"],
