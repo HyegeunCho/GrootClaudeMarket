@@ -21,10 +21,15 @@ WELCOME = "This is a dedicated Agent Bridge chat. Reply only 'Ready'. Do not use
 ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, sqlite3.Error)
 
 
-@contextlib.contextmanager
 def exclusive(root, agent):
-    """The OS releases this lock on process exit. Never hold a SQLite transaction across an app call."""
-    with (db_path(root).parent / (agent + ".lock")).open("a+b") as lock:
+    """One receiver per project and app. Never hold a SQLite transaction across an app call."""
+    return file_lock(db_path(root).parent / (agent + ".lock"))
+
+
+@contextlib.contextmanager
+def file_lock(path):
+    """Yield whether the lock was acquired. The OS releases it on process exit."""
+    with path.open("a+b") as lock:
         if os.name == "nt":
             import msvcrt
 
@@ -58,7 +63,7 @@ def label(store):
     return f"Agent Bridge · {name} · {db_path(store.root).parent.name[:8]}"
 
 
-def export_sidecar(store, destination, additional=()):
+def export_sidecar(store, destination, additional=(), plugin=None):
     """Freeze the explicitly selected roots in the same reviewable manifest as the command."""
     require(store.run("chat"), "Register this project with --desktop first")
     roots = [store.root, *additional]
@@ -71,7 +76,7 @@ def export_sidecar(store, destination, additional=()):
         not any(folder.is_relative_to(root) for root in roots),
         "Keep Sidecar configuration outside the project",
     )
-    plugin = Path(__file__).resolve().parents[1]
+    plugin = plugin or Path(__file__).resolve().parents[1]
     config = json.loads((plugin / "sidecars/inbox/sidecar.json").read_text(encoding="utf8"))
     config.pop("arguments")
     config["display_name"] = label(store) + (f" +{len(additional)}" if additional else "")
@@ -132,6 +137,47 @@ def welcome(nonce):
     return f"Agent Bridge [{nonce}]\n{WELCOME}"
 
 
+CONNECTION = ("agent-bridge connect", "agent-bridge disconnect")
+SETUP = ("agent-bridge setup", "agent-bridge setup --read-only")
+COMMANDS = (*CONNECTION, *SETUP, "agent-bridge doctor", "agent-bridge prune")
+
+
+def manage(command, cwd, session):
+    """Setup commands typed by the user. The model neither chooses nor runs them."""
+    import doctor
+    import installer
+
+    if command == "agent-bridge prune":
+        return {"decision": "block", "reason": doctor.prune_text(installer.prune())}
+    root = installer.choose_root(cwd)
+    if command == "agent-bridge doctor":
+        # Blocking shows the report without a model call.
+        known = db_path(root).is_file()
+        return {"decision": "block", "reason": doctor.text(doctor.diagnose(root if known else None))}
+    try:
+        result = installer.setup(root, writable=False if command.endswith("--read-only") else None)
+    except ValueError as exc:
+        return {"decision": "block", "reason": str(exc)}
+    problem = ""
+    try:
+        with contextlib.closing(Store(root, "claude")) as store, exclusive(root, "claude") as acquired:
+            require(acquired, "Claude receiver busy. Try connecting again shortly.")
+            store.run("bind_claude", session=session)
+    except (ValueError, OSError) as exc:
+        problem = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+    summary = doctor.setup_text(result, doctor.diagnose(root), connected=not problem)
+    if problem:
+        return {"decision": "block", "reason": f"{summary}\n\nClaude 수신 연결 실패: {problem}"}
+    return context(
+        "Agent Bridge setup already ran and this session is connected. Show the user the report below "
+        "as it is. Do not run tools. The Stop hook handles waiting.\n\n" + summary
+    )
+
+
+def context(message):
+    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": message}}
+
+
 def claude_hook(data, wait=False, once=False):
     """Only the local Code session that opted in may receive an idle wake-up."""
     cwd = data.get("cwd")
@@ -140,14 +186,18 @@ def claude_hook(data, wait=False, once=False):
     if not session or not isinstance(cwd, str) or not Path(cwd).is_absolute() or data.get("agent_id"):
         return
     command = data.get("prompt") if event == "UserPromptSubmit" else None
-    if event == "UserPromptSubmit" and command not in ("agent-bridge connect", "agent-bridge disconnect"):
-        return
+    if event == "UserPromptSubmit":
+        command = command.strip() if isinstance(command, str) else None
+        if command not in COMMANDS:
+            return
+        if command not in CONNECTION:
+            return manage(command, cwd, session)
     try:
         root = project_root(cwd)
         store = Store(root, "claude")
     except (ValueError, OSError):
         if command:
-            return {"decision": "block", "reason": "Register this folder with Agent Bridge first."}
+            return {"decision": "block", "reason": "등록되지 않은 폴더입니다. agent-bridge setup을 보내면 등록하고 연결합니다."}
         return
     with contextlib.closing(store):
         if wait:
@@ -173,13 +223,10 @@ def claude_hook(data, wait=False, once=False):
                     )
             except ValueError as exc:
                 return {"decision": "block", "reason": str(exc)}
-            return {
-                "hookSpecificOutput": {
-                    "hookEventName": event,
-                    "additionalContext": f"Agent Bridge is {state['state']}. Acknowledge only. "
-                    "Do not run tools. The Stop hook handles waiting.",
-                }
-            }
+            return context(
+                f"Agent Bridge is {state['state']}. Acknowledge only. "
+                "Do not run tools. The Stop hook handles waiting."
+            )
         if event in ("SessionStart", "SessionEnd"):
             store.run(
                 "claude_lifecycle",
@@ -187,6 +234,12 @@ def claude_hook(data, wait=False, once=False):
                 pid=int(os.environ.get("CLAUDE_PID") or os.getppid()),
                 started=event == "SessionStart",
             )
+            if event == "SessionStart" and data.get("source") in ("startup", "resume"):
+                if store.run("claude_vacant", session=session):
+                    return {
+                        "systemMessage": f"Agent Bridge: {root.name}의 Claude 수신이 끊겨 있습니다. "
+                        "이 대화에서 이어받으려면 agent-bridge connect를 보내세요."
+                    }
 
 
 def hook(agent, data):

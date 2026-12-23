@@ -5,7 +5,6 @@ import argparse
 import contextlib
 import json
 import os
-import shutil
 import sqlite3
 import sys
 import time
@@ -15,6 +14,8 @@ from urllib.request import url2pathname
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import doctor
+import installer
 from desktop import claude_hook, exclusive, export_sidecar, hook, supervise
 from protocol import call, serve
 from receivers import codex_binary, dispatch
@@ -47,27 +48,8 @@ def local_market(destination):
     root = Path(destination).expanduser().resolve()
     require(source not in root.parents, "Select a new directory outside the plugin")
     root.mkdir(mode=0o700, parents=True)
-    target = root / "plugins" / "agent-bridge"
-    target.mkdir(parents=True)
-    for name in (".claude-plugin", ".codex-plugin", ".antigravity-plugin", "sidecars", "skills", "scripts"):
-        shutil.copytree(source / name, target / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    for name in ("codex.mcp.json", "mcp_config.json", "hooks.json", "README.md"):
-        shutil.copyfile(source / name, target / name)
-    manifest = json.loads((target / ".claude-plugin/plugin.json").read_text(encoding="utf8"))
-    catalog = {
-        "name": "agent-bridge-local",
-        "owner": {"name": "Groot"},
-        "plugins": [
-            {
-                "name": "agent-bridge",
-                "description": manifest["description"],
-                "source": "./plugins/agent-bridge",
-            }
-        ],
-    }
-    (root / ".claude-plugin").mkdir()
-    (root / ".claude-plugin/marketplace.json").write_text(json.dumps(catalog, indent=2), encoding="utf8")
-    return {"marketplace": str(root), "plugin": str(target)}
+    installer.write_catalog(root, "agent-bridge-local")
+    return {"marketplace": str(root), "plugin": str(root / "plugins" / "agent-bridge")}
 
 
 def main():
@@ -80,6 +62,16 @@ def main():
     wait = commands.add_parser("claude-wait", help="Claude Code asyncRewake callback")
     wait.add_argument("--once", action="store_true")
     commands.add_parser("projects", help="List registrations, permissions and recent receivers")
+    setup = commands.add_parser("setup", help="Install, register and prepare receivers in one step")
+    setup.add_argument("--project", help="Exact folder (default: the registration or Git root of this one)")
+    setup.add_argument("--only", action="append", choices=installer.STEPS, help="Limit to a step (repeatable)")
+    check = commands.add_parser("doctor", help="Explain each connection and what to do next")
+    check.add_argument("--project", help="Exact folder (default: every registered project)")
+    remove = commands.add_parser("prune", help="Remove disabled older installations of this plugin")
+    for command in (setup, check, remove):
+        command.add_argument("--json", action="store_true", help="Machine-readable result")
+    for command in (setup, remove):
+        command.add_argument("--clis", help=argparse.SUPPRESS)
     init = commands.add_parser(
         "init",
         help="Register a workspace (writes enabled by default), or replace its automation policy",
@@ -92,7 +84,7 @@ def main():
         "permissions", help="Change write access without changing receivers or chats"
     )
     permissions.add_argument("--project", default=".")
-    for command in (init, permissions):
+    for command in (init, permissions, setup):
         access = command.add_mutually_exclusive_group(required=command is permissions)
         access.add_argument(
             "--read-only",
@@ -104,6 +96,9 @@ def main():
             "--allow-write", action="store_true", help="Allow implementation and revision tasks"
         )
         command.set_defaults(allow_write=None)
+    init.add_argument(
+        "--manual", action="store_true", help="Turn automatic delivery off (default: keep the current mode)"
+    )
     init.add_argument("--desktop", action="store_true", help="Enable automatic dedicated chats via Sidecar")
     init.add_argument(
         "--claude-native", action="store_true", help="Bind Claude Desktop directly without CLI bootstrap"
@@ -131,7 +126,7 @@ def main():
         if name == "status":
             sub.add_argument("task", nargs="?")
         if name == "retry":
-            sub.add_argument("job")
+            sub.add_argument("job", nargs="?", help="Default: every job whose delivery failed")
         if name == "sidecar":
             sub.add_argument("destination", help="New standalone Sidecar directory for another project")
         if name in ("sidecar", "watch"):
@@ -153,11 +148,33 @@ def main():
             raise
 
 
+def manage(args):
+    if args.command == "doctor":
+        # A folder that does not exist yet is reported as unregistered.
+        report = doctor.diagnose(Path(args.project).expanduser().resolve() if args.project else None)
+        return report if args.json else print(doctor.text(report))
+    clis = json.loads(args.clis) if args.clis else None
+    if args.command == "prune":
+        result = installer.prune(clis)
+        summary = doctor.prune_text(result)
+    else:
+        root = project_path(args.project) if args.project else installer.choose_root(".")
+        result = installer.setup(root, writable=args.allow_write, only=args.only, clis=clis)
+        summary = doctor.setup_text(result, doctor.diagnose(root) if not args.only else None)
+    if args.json:
+        return result
+    print(summary)
+    if not result["ok"]:
+        raise SystemExit(1)
+
+
 def execute(args):
     if args.command == "local-market":
         return local_market(args.destination)
     if args.command == "projects":
         return projects()
+    if args.command in ("setup", "doctor", "prune"):
+        return manage(args)
     if args.command == "claude-wait":
         return claude_hook(json.load(sys.stdin), wait=True, once=args.once)
     if args.command == "session-hook":
@@ -183,7 +200,9 @@ def execute(args):
         return serve(args.agent, root)
     if args.command == "init":
         require(not args.desktop or os.name in ("posix", "nt"), "Unsupported desktop platform")
-        return register(root, args.auto, args.allow_write, args.desktop, args.claude_native)
+        require(not args.manual or not (args.auto or args.desktop), "Choose --manual or an automatic mode")
+        automatic = args.auto if args.auto or args.desktop or args.manual else None
+        return register(root, automatic, args.allow_write, args.desktop, args.claude_native)
     if args.command in ("resolve", "call", "status") or (args.command == "watch" and args.agent == "claude"):
         try:
             root = project_root(root)

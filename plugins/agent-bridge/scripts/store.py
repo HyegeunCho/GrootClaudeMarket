@@ -144,6 +144,9 @@ def upgrade(con):
 
 
 def register(root, automatic=False, writable=None, desktop=False, claude_native=False):
+    """automatic=None keeps the receiver mode of an existing registration."""
+    keep = automatic is None
+    require(not keep or not (desktop or claude_native), "Choose a receiver mode or keep the current one")
     require(not claude_native or desktop, "--claude-native requires --desktop")
     automatic = automatic or desktop
     root = Path(root).resolve(strict=True)
@@ -167,6 +170,14 @@ def register(root, automatic=False, writable=None, desktop=False, claude_native=
             # A mode change or upgrade must not undo an existing read-only setting.
             previous = con.execute("SELECT writable FROM settings WHERE id=1").fetchone()
             writable = True if previous is None else bool(previous[0])
+        if keep:
+            # unregister already cleared these, so only a live registration has a mode to keep.
+            row = con.execute("SELECT automatic FROM settings WHERE id=1").fetchone()
+            automatic = bool(row and row[0])
+            desktop = automatic and bool(con.execute("SELECT 1 FROM chats WHERE enabled=1").fetchone())
+            claude_native = desktop and bool(
+                con.execute("SELECT claude_native FROM registration WHERE id=1").fetchone()[0]
+            )
         con.execute("UPDATE registration SET active=1,claude_native=? WHERE id=1", (claude_native,))
         if not automatic:
             con.execute("DELETE FROM claude_listener")
@@ -500,14 +511,46 @@ class Store:
         rows = self.rows("SELECT session,state,updated FROM claude_listener")
         return rows[0] if rows else None
 
+    def replaceable(self, listener):
+        """A closed or silent conversation can be replaced, but never one that still holds work."""
+        if self.rows("SELECT 1 FROM jobs WHERE agent='claude' AND state='claimed' LIMIT 1"):
+            return False
+        # A notified conversation may be waiting for an approval, so allow it more time.
+        limit = 600 if listener["state"] == "notified" else 90
+        return listener["state"] in ("paused", "closed") or self.now - listener["updated"] >= limit
+
+    def claude_vacant(self, session):
+        """Whether an earlier connection ended and this new conversation could take it over."""
+        listener = self.listener()
+        return bool(
+            self.config["automatic"]
+            and listener
+            and listener["session"] != session
+            and listener["state"] != "paused"
+            and self.replaceable(listener)
+        )
+
     def bind_claude(self, session, disconnect=False):
         require(self.agent == "claude" and self.config["automatic"], "Enable --auto or --desktop first")
         current = self.listener()
         chat = self.chat()
         if disconnect:
             require(current and current["session"] == session, "Only the connected session can disconnect")
-        elif current and current["state"] != "paused":
-            require(current["session"] == session, "Another Claude session is already connected")
+        elif current:
+            if current["session"] != session:
+                require(
+                    self.replaceable(current),
+                    "다른 Claude 대화가 연결돼 있습니다. 그 대화의 업무가 끝난 뒤 "
+                    "agent-bridge disconnect를 보내거나 대화를 닫고 다시 연결하세요.",
+                )
+                if chat:
+                    # The new nonce and session retire the previous conversation for good.
+                    self.db.execute(
+                        """UPDATE chats SET session=NULL,nonce=?,phase='new',monitor_pid=NULL
+                           WHERE agent='claude'""",
+                        (ident(),),
+                    )
+                    chat = self.chat()
         elif chat:
             require(
                 chat["session"] in (None, session) and chat["phase"] != "creating",
@@ -1028,7 +1071,18 @@ class Store:
         require(self.active(job_id, token)["kind"] == "report", "Expected a report")
         self.db.execute("UPDATE jobs SET state='queued',token=NULL,expires=NULL WHERE id=?", (job_id,))
 
-    def retry(self, job_id):
+    def exhausted(self):
+        """Queued jobs that no receiver announces again. Only a manual claim or retry moves them."""
+        return self.rows(
+            """SELECT id,agent,kind,error FROM jobs WHERE state='queued' AND attempts>=?
+               AND (error IS NOT NULL OR notify_after<=?) ORDER BY rowid""",
+            MAX_ATTEMPTS,
+            self.now,
+        )
+
+    def retry(self, job_id=None):
+        if job_id is None:
+            return {"queued": [self.retry(job["id"])["queued"] for job in self.exhausted()]}
         changed = self.db.execute(
             """UPDATE jobs SET attempts=0,notify_after=0,error=NULL
                                      WHERE id=? AND state='queued'""",

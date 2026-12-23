@@ -7,7 +7,7 @@
 | 플러그인 | 설명 | 구성 요소 |
 |---------|------|----------|
 | [`multi-agent`](plugins/multi-agent/README.md) | Claude Code, Codex, Antigravity에서 독립 검증, 병렬 분담, 후보 비교, 익명 심사, 분야별 검토를 실행하거나 자동 선택 | skills, scripts |
-| [`agent-bridge`](plugins/agent-bridge/README.md) | 여러 프로젝트에서 Codex·Claude Code·Antigravity가 업무를 자동 수신하고 구현·검토·QA·재검증 진행, Codex 모델·effort 지정 및 GameOps 프로젝트 직접 조회·원화 생성·화면 QA 연동 | skill, MCP, hooks, monitor, sidecar |
+| [`agent-bridge`](plugins/agent-bridge/README.md) | 문구 한 줄로 세 앱의 설치·등록·연결을 진행하고 여러 프로젝트에서 Codex·Claude Code·Antigravity가 업무를 자동 수신해 구현·검토·QA·재검증 진행, Codex 모델·effort 지정 및 GameOps 프로젝트 직접 조회·원화 생성·화면 QA 연동 | skill, MCP, hooks, monitor, sidecar |
 | `clean-architecture-ddd` | 클린 아키텍처와 DDD 기반 Feature 구현 지침 | skills, commands |
 | `workflow-documenter` | 작업 워크플로우를 마크다운으로 문서화 | skills, agents |
 | `atomic-decomposition` | 기획·구현 의도를 Layer(L0~L4)와 Atom(1문서 1결정) 단위로 분해하여 문서화하고 책으로 엮음 | skills, commands |
@@ -27,9 +27,17 @@ $multi-agent:auto --plan 변경한 보상 로직을 여러 관점에서 검토�
 
 ### agent-bridge
 
-1.5.0부터 GameOps가 프로젝트의 상대 경로와 작업 범위를 전달하면 각 앱이 같은 폴더에서 파일과 Git 변경을 직접 확인합니다. 기존 파일 수정과 새 파일 생성은 변경안으로 검토한 뒤 승인하여 반영합니다. 원화 생성과 화면 QA는 별도의 교환 폴더를 사용합니다. Codex 요청별 모델과 추론 강도 지정, GameOps 발신 전용 연동을 지원합니다. Claude Desktop과 Antigravity는 앱 세션 설정을 따릅니다. 여러 로컬 프로젝트의 수신함과 권한을 분리하고 현재 작업 폴더에 맞는 프로젝트를 찾습니다. Claude Desktop의 구독 로그인으로 자동 수신하려면 등록한 폴더의 로컬 Code 세션에서 `agent-bridge connect`를 한 번 보냅니다. 세 앱 간 직접 위임에는 GameOps나 별도 API 키가 필요 없습니다.
+플러그인을 설치하고 앱을 다시 연 다음, 사용할 폴더의 Claude Code 대화에 아래 한 줄을 보냅니다. 세 앱의 플러그인 설치, 폴더 등록, 자동 수신 준비와 Claude 연결을 한 번에 진행하고 직접 할 일이 남으면 알려 줍니다.
 
-플러그인 설치 후 사용할 폴더를 등록하세요. **새 프로젝트는 기본적으로 쓰기를 허용합니다.** 읽기 전용으로 등록하려면 `init`에 `--read-only`를 붙이세요. 기존 프로젝트는 [쓰기 권한 변경 방법](plugins/agent-bridge/README.md#프로젝트별-쓰기-권한)을 따라 수신 설정을 유지하면서 쓰기만 끄거나 켤 수 있습니다.
+```text
+agent-bridge setup
+```
+
+연결 상태는 `agent-bridge doctor`로 확인합니다. 연결한 대화를 닫았다면 새 대화에서 `agent-bridge connect`를 보내 이어받습니다. [빠른 시작과 전체 문구](plugins/agent-bridge/README.md#빠른-시작)를 참고하세요.
+
+1.5.0부터 GameOps가 프로젝트의 상대 경로와 작업 범위를 전달하면 각 앱이 같은 폴더에서 파일과 Git 변경을 직접 확인합니다. 기존 파일 수정과 새 파일 생성은 변경안으로 검토한 뒤 승인하여 반영합니다. 원화 생성과 화면 QA는 별도의 교환 폴더를 사용합니다. Codex 요청별 모델과 추론 강도 지정, GameOps 발신 전용 연동을 지원합니다. Claude Desktop과 Antigravity는 앱 세션 설정을 따릅니다. 여러 로컬 프로젝트의 수신함과 권한을 분리하고 현재 작업 폴더에 맞는 프로젝트를 찾습니다. 세 앱 간 직접 위임에는 GameOps나 별도 API 키가 필요 없습니다.
+
+**새 프로젝트는 기본적으로 쓰기를 허용합니다.** 읽기 전용으로 등록하려면 `agent-bridge setup --read-only`를 보내세요. 기존 프로젝트는 [쓰기 권한 변경 방법](plugins/agent-bridge/README.md#프로젝트별-쓰기-권한)을 따라 수신 설정을 유지하면서 쓰기만 끄거나 켤 수 있습니다.
 
 ### clean-architecture-ddd
 
