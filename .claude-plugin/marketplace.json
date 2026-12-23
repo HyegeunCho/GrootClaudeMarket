@@ -5,10 +5,17 @@
   },
   "metadata": {
     "description": "개인용 Claude Code 플러그인 마켓플레이스",
-    "version": "1.0.3",
+    "version": "1.0.4",
     "pluginRoot": "./plugins"
   },
   "plugins": [
+    {
+      "name": "multi-agent",
+      "source": "./plugins/multi-agent",
+      "description": "Claude Code, Codex, Antigravity에서 독립 검증, 병렬 분담, 후보 비교, 익명 심사, 분야별 검토를 실행하거나 자동 선택합니다. 다른 앱을 지정하면 Agent Bridge를 선택적으로 사용합니다.",
+      "category": "skill",
+      "keywords": ["multi-agent", "subagents", "orchestration", "review", "best-of", "agent-bridge"]
+    },
     {
       "name": "agent-bridge",
       "source": "./plugins/agent-bridge",

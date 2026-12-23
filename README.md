@@ -1,17 +1,29 @@
 # GrootClaudeMarket
 
-개인용 Claude Code 플러그인 마켓플레이스입니다.
+개인용 Claude Code 플러그인 마켓플레이스입니다. Multi-Agent와 Agent Bridge는 Codex와 Antigravity도 지원합니다.
 
 ## 포함된 플러그인
 
 | 플러그인 | 설명 | 구성 요소 |
 |---------|------|----------|
+| [`multi-agent`](plugins/multi-agent/README.md) | Claude Code, Codex, Antigravity에서 독립 검증, 병렬 분담, 후보 비교, 익명 심사, 분야별 검토를 실행하거나 자동 선택 | skills, scripts |
 | [`agent-bridge`](plugins/agent-bridge/README.md) | 여러 프로젝트에서 Codex·Claude Code·Antigravity가 업무를 자동 수신하고 구현·검토·QA·재검증 진행, Codex 모델·effort 지정 및 GameOps 원화 생성·화면 QA 연동 | skill, MCP, hooks, monitor, sidecar |
 | `clean-architecture-ddd` | 클린 아키텍처와 DDD 기반 Feature 구현 지침 | skills, commands |
 | `workflow-documenter` | 작업 워크플로우를 마크다운으로 문서화 | skills, agents |
 | `atomic-decomposition` | 기획·구현 의도를 Layer(L0~L4)와 Atom(1문서 1결정) 단위로 분해하여 문서화하고 책으로 엮음 | skills, commands |
 | `game-studio` | 게임 기획·영상과 이미지 기반 제작·구현·조작감 개선·밸런스 시뮬레이션·QA·AI 플레이 테스트를 진행하며 문서와 결정 기록을 동기화하는 스킬 10종 | skills |
 | `creative-thinking` | 새 아이디어 발상과 다양한 관점에서의 가설 검토 | skills |
+
+### multi-agent
+
+할 일과 방식을 입력하면 역할과 검증 기준을 먼저 정한 뒤 실행합니다. `auto`, `verify`, `parallel`, `best-of`, `council`, `review` 중 하나를 선택합니다. 기본은 로컬 서브 에이전트이며 다른 앱을 요청할 때만 Agent Bridge를 사용합니다. `--plan`을 붙이면 실행 전에 구성을 확인할 수 있습니다.
+
+```text
+/multi-agent:parallel 클라이언트와 서버의 작업 영역을 나눠 구현하고 통합 검증해 줘.
+$multi-agent:auto --plan 변경한 보상 로직을 여러 관점에서 검토해 줘.
+```
+
+[세 앱의 설치 방법과 사용 예시](plugins/multi-agent/README.md)를 참고하세요.
 
 ### agent-bridge
 
@@ -166,6 +178,7 @@ Gemini의 발상과 관점 검토 기능을 참고해 GameStudio에서 작성한
 
 ```bash
 # 개별 플러그인 설치
+/plugin install multi-agent@groot-claude-market
 /plugin install agent-bridge@groot-claude-market
 /plugin install clean-architecture-ddd@groot-claude-market
 /plugin install workflow-documenter@groot-claude-market
@@ -187,6 +200,11 @@ GrootClaudeMarket/
 ├── .claude-plugin/
 │   └── marketplace.json          # 마켓플레이스 정의
 ├── plugins/
+│   ├── multi-agent/             # 멀티 에이전트 실행 전략과 선택적 Bridge 연동
+│   │   ├── skills/              # 작업 방식 5종과 자동 선택
+│   │   ├── references/          # 공통 실행 절차와 연동 지침
+│   │   ├── scripts/             # 경로 검사, 후보 격리·평가, 익명화
+│   │   └── tests/
 │   ├── agent-bridge/            # 앱 간 업무 전달 및 재검증
 │   │   ├── scripts/
 │   │   ├── sidecars/
