@@ -21,6 +21,7 @@ ACTIONS = {
     "connect": CONNECT,
     "reconnect": "그 대화를 다시 열거나, " + CONNECT,
     "approve": "연결한 대화의 승인 요청을 확인하세요.",
+    "start_cli": "터미널에서 bridge.py watch-cli로 CLI 수신기를 실행하세요.",
     "start_codex": "ChatGPT에서 이 프로젝트의 Codex 자동 수신을 시작해 달라고 요청하세요.",
     "enable_sidecar": "Antigravity의 Automations에서 ‘{sidecar}’의 권한을 확인하고 켜세요.",
     "check_sidecar": "Antigravity의 Automations에서 ‘{sidecar}’의 폴더와 도구 권한을 확인하세요.",
@@ -95,8 +96,20 @@ def inspect(root):
     for app in AGENTS:
         mine = [job for job in jobs if job["agent"] == app]
         lost = [{k: job[k] for k in ("id", "kind", "error")} for job in failed if job["agent"] == app]
-        found = claude(info, mine, now) if app == "claude" else automation(app, info, mine, sidecar)
+        receiver = info["receivers"][app]
+        if receiver["mode"] == "cli":
+            if any(job["state"] == "claimed" for job in mine):
+                found = "busy", "CLI", ""
+            elif not info["automatic"]:
+                found = "setup", "CLI 자동 수신이 꺼져 있습니다.", "setup"
+            elif any(p["channel"] == "cli" for p in info["agents"][app]):
+                found = "receiving", "CLI · 선택한 명령의 로그인 또는 API 사용", ""
+            else:
+                found = "disconnected", "CLI 수신기가 실행 중이 아닙니다.", "start_cli"
+        else:
+            found = claude(info, mine, now) if app == "claude" else automation(app, info, mine, sidecar)
         agents[app] = {
+            **receiver,
             "state": found[0],
             "label": STATES[found[0]][1],
             "detail": found[1],
@@ -168,6 +181,8 @@ def text(report):
         lines += ["", f"{path.name} · {access} · {path}"]
         for app, item in project["agents"].items():
             detail = f" · {item['detail']}" if item["detail"] else ""
+            if item.get("mode") == "cli" or "model" in item or "effort" in item:
+                detail += f" · {item.get('model', '기본 모델')} / {item.get('effort', '기본 강도')}"
             queued = f" · 대기 업무 {item['queued']}건" if item["queued"] else ""
             lines.append(f"  {STATES[item['state']][0]} {installer.TITLES[app]}: {item['label']}{detail}{queued}")
             if item["failed"]:

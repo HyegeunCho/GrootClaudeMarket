@@ -1,0 +1,174 @@
+"""Offline Claude and Antigravity CLI peers. Derive scenarios from the chosen executable."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def send(**message):
+    print(json.dumps(message), flush=True)
+
+
+binary = Path(sys.argv[0])
+args = sys.argv[1:]
+with binary.with_suffix(".log").open("a", encoding="utf8") as log:
+    print(json.dumps(args), file=log)
+if binary.name == "custom claude":
+    assert os.environ.get("ANTHROPIC_API_KEY") == "test"
+    assert os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == "test"
+    assert "CLAUDE_CODE_EFFORT_LEVEL" not in os.environ
+    assert "OPENAI_API_KEY" not in os.environ and "GOOGLE_API_KEY" not in os.environ
+if "auth" in args:
+    assert args[args.index("--setting-sources") + 1] == "user"
+    if "--settings" in args:
+        assert "forceLoginMethod" not in json.loads(args[args.index("--settings") + 1])
+    send(
+        loggedIn="offline" not in binary.name,
+        email="private@example.invalid",
+        orgId="secret-id",
+        authMethod="api_key" if "example-api" in binary.name else "claude.ai",
+        subscriptionType="pro",
+        apiProvider="firstParty",
+    )
+elif "--safe-mode" in args and "--print" not in args:
+    # Interactive /usage requires a real, private terminal and a confirmed built-in menu entry.
+    import time
+    import tty
+
+    assert sys.stdin.isatty() and sys.stdout.isatty()
+    assert args[args.index("--tools") + 1] == "" and "--strict-mcp-config" in args
+    tty.setraw(0)
+    if "untrusted" in binary.name:
+        print("Trust this repository?\r\n❯ No, exit\r\nYes, I trust this repository", flush=True)
+    else:
+        print("Claude Code v2.1.358\r\nSafe mode: all customizations are off\r\n❯ ", flush=True)
+        assert os.read(0, 32) == b"/usage"
+        if "other-menu" in binary.name:
+            print("\r\n❯ /usage-credits Configure usage credits", flush=True)
+        else:
+            print("\r\n❯ /usage Show session cost, plan usage, and activity stats", flush=True)
+            assert os.read(0, 32) == b"\r"
+            print(
+                "\r\nCurrent session · 2x\r\n████    52% used\r\nResets 5:30pm (Asia/Seoul)\r\n"
+                "Current week (all models)\r\n██ 16% used\r\nRefreshing usage…",
+                end="",
+                flush=True,
+            )
+            time.sleep(0.35)
+            print(
+                "\r\x1b[1A\x1b[5G7\r\x1b[1B\x1b[KResets Dec 30 at 11pm (Asia/Seoul)\r\n"
+                "Session\r\nEstimated cost: $0.0000\r\nUsage credits are off · /usage-credits to turn them on\r\n"
+                "private@example.invalid",
+                flush=True,
+            )
+    if os.read(0, 32):
+        binary.with_suffix(".unexpected-input").touch()
+elif "--version" in args:
+    print("1.5.1" if "older" in binary.name else "1.6.4")
+elif "/credits" in args:
+    assert args == [
+        "--no-server",
+        "--settings",
+        '{"disableSlashCommands":false}',
+        "--output-format",
+        "json",
+        "--print",
+        "/credits",
+    ]
+    send(
+        status="SUCCESS",
+        num_turns=1 if "turn" in binary.name else 0,
+        usage={"total_tokens": 0},
+        command={"name": "credits", "data": {"remaining_credits": 0, "upgrade_uri": "private"}},
+        response="Ignoring all other data is required",
+    )
+elif "login" in args:
+    print("Using API Key" if "apikey" in binary.name else "Signed in as fake (Google OAuth)")
+elif "usage" in args:
+    send(
+        status="SUCCESS",
+        command={
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"window": window, "remaining_fraction": 0 if "empty" in binary.name else 0.8}
+                            for window in ("weekly", "5h")
+                        ],
+                    }
+                ]
+            },
+        },
+    )
+elif "models" in args:
+    print("gemini-test-high\tGemini Test (High)")
+else:
+    model = args[args.index("--model") + 1]
+    effort = args[args.index("--effort") + 1]
+    settings = json.loads(args[args.index("--settings") + 1])
+    body = sys.stdin.read()
+    is_claude = "--print" in args
+    if is_claude:
+        assert "--bare" not in args and "forceLoginMethod" not in settings
+    else:
+        assert "--no-server" in args and "useG1Credits" not in settings
+        assert "modelProvider" not in settings and not settings["allowNonWorkspaceAccess"]
+        assert "write_file(*)" not in settings["permissions"]["allow"]
+        body = json.loads(body)["message"]["content"]
+    context = json.loads(body.split("\n", 1)[1])
+    assert "token" not in context and "token" not in context["current_job"]
+    kind = context["current_job"]["kind"]
+    if context.get("project_ref") == "discover":
+        assert "read-only GameOps discovery" in body and kind != "implement"
+        assert (
+            "--disallowedTools" in args if is_claude else "write_file(*)" in settings["permissions"]["deny"]
+        )
+        assert Path("Game.cs").is_file()
+    elif context.get("scope") == "project":
+        permission = context["current_job"]["permission"]
+        assert "Discover relevant files" in body
+        assert "--disable-slash-commands" not in args
+        if is_claude:
+            assert not {"--safe-mode", "--restricted", "--strict-mcp-config", "--tools"}.intersection(args)
+            assert ("--disallowedTools" in args) == (permission != "edit")
+            assert ("sandbox" in settings) == (permission in ("edit", "test"))
+            if "sandbox" in settings:
+                assert settings["sandbox"]["allowUnsandboxedCommands"] is False
+        else:
+            assert "--sandbox" in args
+            assert "command(*)" not in settings["permissions"]["deny"]
+            assert "mcp(*)" not in settings["permissions"]["deny"]
+            assert ("write_file(*)" in settings["permissions"]["deny"]) == (permission != "edit")
+        assert Path("unlisted.txt").read_text() == "private"
+        if permission == "edit":
+            Path("Game.cs").write_text("수정", encoding="utf8")
+            Path("created.txt").write_text("new")
+        if permission == "test":
+            Path("test.out").write_text("ran")
+    else:
+        if is_claude:
+            assert {"--safe-mode", "--strict-mcp-config"} <= set(args)
+        else:
+            assert "command(*)" in settings["permissions"]["deny"]
+        assert not Path("unlisted.txt").exists()
+        expected = "수정" if kind == "review" else "원본"
+        assert Path(context["files"][0]).read_text(encoding="utf8") == expected
+        if kind == "implement" or "mutate" in binary.name:
+            Path(context["files"][0]).write_text(
+                "수정" if kind == "implement" else "illegal", encoding="utf8"
+            )
+            Path("unlisted.txt").write_text("ignored")
+    result = {"status": "done", "summary": model, "evidence": effort}
+    if context["owner"] == "gameops" and kind != "implement":
+        result["answer"] = '{"ok":true}'
+    if "invalid" in binary.name:
+        result["token"] = "invalid"
+    if is_claude:
+        actual = "claude-opus-5" if "mismatch" in binary.name else "claude-" + model + "-5"
+        send(subtype="success", is_error=False, modelUsage={actual: {}}, structured_output=result)
+    else:
+        send(event="init", init={"model": model, "permission_mode": "request-review"})
+        send(event="result", result={"status": "SUCCESS", "structured_output": result})

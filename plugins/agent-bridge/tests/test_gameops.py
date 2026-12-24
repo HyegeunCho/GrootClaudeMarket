@@ -347,7 +347,7 @@ class GameOps(unittest.TestCase):
         claim = self.claim(task)
         self.assertEqual(self.complete(claim, answer="{}")["state"], "done")
         self.assertEqual(self.request(model="changed")["state"], "done")
-        self.assertNotIn("PreToolUse", json.loads((PLUGIN / ".claude-plugin/plugin.json").read_text())["hooks"])
+        self.assertFalse(store.rows("SELECT * FROM job_observation"))
 
     def test_legacy_antigravity_options_ignored_on_retry_notice_claim_and_result(self):
         store = self.store("antigravity")
@@ -412,10 +412,12 @@ class GameOps(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 self.request(**overrides)
+        with self.assertRaises(ValueError):
+            self.tool("antigravity", "request_task", kind="implement", to="claude",
+                      files=[self.client + "/input.md"], request="Implement", model="unused")
         task = self.tool(
             "antigravity", "request_task", kind="implement", to="claude", files=[self.client + "/input.md"],
-            reviewers=["codex"], request="Implement", model="unused", effort="unused",
-            profiles={"codex": profile, "claude": {"model": "unused"}, "antigravity": {"effort": "ignored"}},
+            reviewers=["codex"], request="Implement", profiles={"codex": profile},
         )
         status = self.complete(self.claim(task))
         review = status["jobs"][1]

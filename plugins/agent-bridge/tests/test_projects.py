@@ -71,7 +71,7 @@ class Projects(unittest.TestCase):
             self.assertIs(settings["writable"], expected)
             self.assertFalse(settings["automatic"])
             self.assertIs(self.cli("init", "--project", str(root), "--auto")["writable"], expected)
-            self.assertIs(self.cli("status", "--project", str(root))["allow_write"], expected)
+            self.assertIs(self.cli("status", "--local", "--project", str(root))["allow_write"], expected)
             self.assertTrue(self.cli("init", "--project", str(root), "--allow-write")["writable"])
 
     def test_write_toggle_preserves_receivers_and_other_projects(self):
@@ -97,7 +97,7 @@ class Projects(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError) as error:
                 self.cli(*args, "--project", str(self.a))
             self.assertEqual(error.exception.returncode, 2)
-        settings = self.cli("status", "--project", str(self.a))
+        settings = self.cli("status", "--local", "--project", str(self.a))
         self.assertTrue(settings["allow_write"] and settings["automatic"])
 
     def test_nearest_registration_and_no_crossing(self):
@@ -184,9 +184,9 @@ class Projects(unittest.TestCase):
         packaged = Path(self.cli("local-market", str(self.a.parent / "market"))["plugin"])
         for host in ("claude", "antigravity", "codex"):
             manifest = json.loads((packaged / f".{host}-plugin/plugin.json").read_text())
-            self.assertEqual(manifest["version"], "1.6.0")
+            self.assertEqual(manifest["version"], "2.1.1")
         info = response("claude", {"jsonrpc": "2.0", "id": 1, "method": "initialize"})["result"]
-        self.assertEqual(info["serverInfo"]["version"], "1.6.0")
+        self.assertEqual(info["serverInfo"]["version"], "2.1.1")
 
     @unittest.skipUnless(os.name == "posix", "POSIX Code hook")
     def test_running_waiter_exits_quietly_on_unregister(self):

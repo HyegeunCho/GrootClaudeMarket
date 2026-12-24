@@ -133,7 +133,7 @@ class DesktopMode(unittest.TestCase):
     def test_sidecar_bootstrap_resume_and_report(self):
         for _ in range(3):
             self.sidecar()
-        chats = json.loads(self.run_cli("status"))["chats"]
+        chats = json.loads(self.run_cli("status","--local"))["chats"]
         self.assertEqual(
             {k: v["session"] for k, v in chats.items()}, {"codex": "t", "claude": CLAUDE, "antigravity": AGY}
         )
@@ -295,13 +295,14 @@ class DesktopMode(unittest.TestCase):
         self.assertEqual(sum(m == "thread/resume" for m, p in self.logs("codex")), 1)
         self.assertEqual(sum(m == "turn/start" for m, p in self.logs("codex")), 1)
 
-    def test_native_claude_does_not_launch_an_api_key_session(self):
+    def test_claude_api_bootstrap_and_native_listener(self):
         store = self.store("claude")
         with patch.dict(os.environ, FAKE_AUTH="api_key", ANTHROPIC_API_KEY="unused"):
             desktop = Desktop(store, "codex")
             desktop.tick()
-            self.assertEqual(store.run("chat")["phase"], "awaiting_connection")
-            self.assertFalse((self.home / "claude.log").exists())
+            self.assertEqual(store.run("chat")["phase"], "creating")
+            self.assertEqual(self.logs("claude")[0][0], "--bg")
+            store.run("reset_chat")
             hook(
                 "claude",
                 {

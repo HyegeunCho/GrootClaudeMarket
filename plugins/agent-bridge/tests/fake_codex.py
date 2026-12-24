@@ -10,6 +10,8 @@ def send(**message):
     print(json.dumps(message), flush=True)
 
 
+data = {}
+writer = False
 for line in sys.stdin:
     msg = json.loads(line)
     if "method" not in msg:
@@ -35,13 +37,22 @@ for line in sys.stdin:
         with open(os.environ["DESKTOP_LOG"], "a") as log:
             print(json.dumps([method, params]), file=log)
     if method == "initialize":
-        assert "OPENAI_API_KEY" not in os.environ
+        assert "--forced-login-method" not in sys.argv
         send(id=msg["id"], result={"userAgent": "stub"})
     elif method == "account/read":
-        send(id=msg["id"], result={"account": {"type": os.environ.get("FAKE_ACCOUNT", "chatgpt")}})
+        account = "apiKey" if Path(sys.argv[0]).name == "api-codex" else os.environ.get("FAKE_ACCOUNT", "chatgpt")
+        send(id=msg["id"], result={"account": {"type": account, "planType": "plus", "email": "private@example.invalid"}})
+    elif method == "account/rateLimits/read":
+        assert account != "apiKey"
+        assert "--forced-login-method" not in sys.argv
+        send(id=msg["id"], result={"rateLimits": {
+            "planType": "plus", "primary": {"usedPercent": 12, "windowDurationMins": 300},
+            "credits": {"hasCredits": True, "unlimited": False, "balance": "42.75"}
+        }})
     elif method in ("thread/start", "thread/resume"):
         assert params["modelProvider"] == "openai" and params["approvalPolicy"] == "never"
-        writer = os.environ.get("FAKE_JOB") == "implement"
+        writer = (os.environ.get("FAKE_JOB") == "implement" or
+                  "Run the requested tests." in params["developerInstructions"])
         if method == "thread/resume":
             assert params["threadId"] == "t" and "ephemeral" not in params and "cwd" not in params
         else:
@@ -84,8 +95,10 @@ for line in sys.stdin:
             if writer:
                 Path(data["files"][1]).write_text('{"value":42}')
         else:
-            assert data["files"] == ["Game.cs"]
-        if writer and data.get("owner") != "gameops":
+            assert data["files"] in (["Game.cs"], [])
+        if data.get("current_job", {}).get("permission") == "test":
+            Path("test.out").write_text("tested")
+        elif writer and data.get("owner") != "gameops":
             Path("Game.cs").write_text("implemented")
         if os.environ.get("FAKE_REROUTE"):
             send(method="model/rerouted", params={"threadId": "t", "turnId": "turn"})

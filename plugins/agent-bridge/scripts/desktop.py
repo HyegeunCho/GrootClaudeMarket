@@ -14,7 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
-from receivers import AppServer, dispatch, notice, wake_antigravity
+from receivers import AppServer, claude_notice, dispatch, wake_antigravity
 from store import AGENTS, RegistrationEnded, Store, db_path, project_root, require
 
 WELCOME = "This is a dedicated Agent Bridge chat. Reply only 'Ready'. Do not use tools or read files."
@@ -139,7 +139,7 @@ def welcome(nonce):
 
 CONNECTION = ("agent-bridge connect", "agent-bridge disconnect")
 SETUP = ("agent-bridge setup", "agent-bridge setup --read-only")
-COMMANDS = (*CONNECTION, *SETUP, "agent-bridge doctor", "agent-bridge prune")
+COMMANDS = (*CONNECTION, *SETUP, "agent-bridge doctor", "agent-bridge status", "agent-bridge prune")
 
 
 def manage(command, cwd, session):
@@ -147,6 +147,9 @@ def manage(command, cwd, session):
     import doctor
     import installer
 
+    if command == "agent-bridge status":
+        import accounts
+        return {"decision": "block", "reason": accounts.text(accounts.status(Path(cwd)))}
     if command == "agent-bridge prune":
         return {"decision": "block", "reason": doctor.prune_text(installer.prune())}
     root = installer.choose_root(cwd)
@@ -162,6 +165,8 @@ def manage(command, cwd, session):
     try:
         with contextlib.closing(Store(root, "claude")) as store, exclusive(root, "claude") as acquired:
             require(acquired, "Claude receiver busy. Try connecting again shortly.")
+            if "claude" in store.run("cli_modes"):
+                return {"decision": "block", "reason": doctor.setup_text(result, doctor.diagnose(root))}
             store.run("bind_claude", session=session)
     except (ValueError, OSError) as exc:
         problem = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
@@ -183,6 +188,24 @@ def claude_hook(data, wait=False, once=False):
     cwd = data.get("cwd")
     session = conversation_id(data.get("session_id"))
     event = data.get("hook_event_name")
+    if event == "PreToolUse" and session and data.get("tool_name", "").endswith("__claim_task"):
+        args = data.get("tool_input", {})
+        project = args.get("project")
+        if (not isinstance(project, str) or not Path(project).is_absolute() or not isinstance(cwd, str)
+                or not re.fullmatch("[a-f0-9]{24}", args.get("job_id", ""))):
+            return
+        try:
+            root = project_root(cwd)
+            if root != Path(project).resolve():
+                return
+            with contextlib.closing(Store(root, "claude")) as store:
+                reason = store.run("observe_desktop", session=session, job_id=args["job_id"],
+                                   model=data.get("model"), effort=(data.get("effort") or {}).get("level"))
+            if reason:
+                return {"decision": "block", "reason": reason}
+        except (ValueError, OSError):
+            return
+        return
     if not session or not isinstance(cwd, str) or not Path(cwd).is_absolute() or data.get("agent_id"):
         return
     command = data.get("prompt") if event == "UserPromptSubmit" else None
@@ -208,7 +231,7 @@ def claude_hook(data, wait=False, once=False):
                 result = store.run("poll_claude", session=session, waiter=waiter)
                 if result.get("entry"):
                     # asyncRewake delivers only the reference to the owning session.
-                    print(notice(root, result["entry"]), file=sys.stderr, flush=True)
+                    print(claude_notice(root, result["entry"]), file=sys.stderr, flush=True)
                     raise SystemExit(2)
                 if once or result.get("stop"):
                     return
@@ -247,11 +270,20 @@ def hook(agent, data):
     if agent == "claude":
         return claude_hook(data)
     text = data.get("lastUserInput")
-    if not isinstance(text, str) or not text.startswith("Agent Bridge ["):
+    if not isinstance(text, str) or not text.startswith(("Agent Bridge [", "Agent Bridge delivery.")):
         return
     session = conversation_id(data.get("conversationId"))
     if not session or data.get("rootConversationId", session) != session:
         return
+    delivery = None
+    prefix = "Agent Bridge delivery. Use the agent-bridge skill and its MCP claim_task with "
+    if text.startswith(prefix):
+        try:
+            delivery, _ = json.JSONDecoder().raw_decode(text[len(prefix):])
+        except ValueError:
+            return
+        if not isinstance(delivery, dict) or not isinstance(delivery.get("job_id"), str):
+            return
     for folder in data.get("workspacePaths", []):
         if not isinstance(folder, str) or not Path(folder).is_absolute():
             continue
@@ -259,9 +291,14 @@ def hook(agent, data):
         if not db_path(root).is_file():
             continue
         with contextlib.closing(Store(root, agent)) as store:
+            if delivery and delivery.get("project") == str(root):
+                store.run("observe_desktop", session=session, job_id=delivery["job_id"], model=data.get("modelName"))
+                return
             chat = store.run("chat")
-            if chat and chat["phase"] == "creating" and text.rstrip() == welcome(chat["nonce"]):
-                store.run("update_chat", nonce=chat["nonce"], session=session, phase="ready")
+            if chat and text.rstrip() == welcome(chat["nonce"]) and chat["session"] in (None, session):
+                if chat["phase"] == "creating":
+                    store.run("update_chat", nonce=chat["nonce"], session=session, phase="ready")
+                store.run("baseline", session=session, model=data.get("modelName"))
                 return
 
 
@@ -287,8 +324,8 @@ def claude_cli(root, *args):
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))
-        and k not in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_OAUTH_TOKEN")
+        if k not in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_API_KEY")
+        and not k.startswith(("OPENAI_", "GEMINI_API_", "GOOGLE_API_KEY"))
     }
     return subprocess.run(
         [binary, *args],
@@ -306,25 +343,18 @@ def claude_cli(root, *args):
 def prepare_claude(store, chat):
     """Create one uniquely named local CLI session, then transfer only that finished session to Desktop."""
     nonce = chat["nonce"]
-    # Desktop's login is separate from CLI authentication. Removing environment
-    # variables alone cannot rule out a stored API key or third-party provider.
+    # This checks only the optional bootstrap CLI. Desktop may use another account.
     try:
         auth = json.loads(claude_cli(store.root, "auth", "status", "--json"))
-        subscription = (
-            isinstance(auth, dict)
-            and auth.get("loggedIn") is True
-            and auth.get("authMethod") == "claude.ai"
-            and auth.get("apiProvider") == "firstParty"
-            and auth.get("subscriptionType") in ("pro", "max", "team", "enterprise")
-        )
+        signed_in = isinstance(auth, dict) and auth.get("loggedIn") is True
     except (OSError, ValueError, subprocess.SubprocessError):
-        subscription = False
-    if not subscription:
+        signed_in = False
+    if not signed_in:
         store.run(
             "update_chat",
             nonce=nonce,
             phase="awaiting_connection",
-            error="Use agent-bridge connect in a local Claude Desktop Code session. No CLI subscription confirmed.",
+            error="Use agent-bridge connect in a local Claude Desktop Code session. CLI login unavailable.",
         )
         return
     name = f"{label(store)} · {nonce[:12]}"
@@ -387,6 +417,8 @@ class Desktop:
             chat = store.run("chat")
             if not chat:
                 return False
+            if store.agent in store.run("cli_modes"):
+                return True
             store.run("heartbeat", channel="sidecar")
             phase = chat["phase"]
             nonce = chat["nonce"]

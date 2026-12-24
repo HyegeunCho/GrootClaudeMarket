@@ -1,7 +1,7 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agent-bridge",
-  "version": "1.6.0",
-  "description": "Codex, Claude Code, Antigravity가 프로젝트별로 구현·검토·QA 요청을 자동 수신합니다. 사용할 폴더의 Claude Code 대화에서 agent-bridge setup을 보내면 세 앱의 설치, 폴더 등록과 연결을 한 번에 진행하고 agent-bridge doctor로 상태를 확인합니다. 쓰기는 기본 허용이며 읽기 전용은 setup --read-only를 사용하세요. Codex 모델·effort 지정과 GameOps 연동을 지원합니다.",
+  "version": "2.1.1",
+  "description": "Codex, Claude Code, Antigravity가 프로젝트별로 구현·검토·QA 요청을 자동 수신합니다. 사용할 폴더의 Claude Code 대화에서 agent-bridge setup을 보내면 세 앱의 설치, 폴더 등록과 연결을 한 번에 진행하고 agent-bridge doctor로 상태를 확인합니다. 쓰기는 기본 허용이며 읽기 전용은 setup --read-only를 사용하세요. 데스크톱과 CLI에서 요청별 권한·모델·추론 강도 및 GameOps 연동을 지원합니다. 구독과 API를 모두 사용하며 agent-bridge status로 계정과 제공되는 한도·크레딧 정보를 확인합니다.",
   "displayName": "Agent Bridge"
 }

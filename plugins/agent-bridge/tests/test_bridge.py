@@ -326,20 +326,20 @@ class Project(unittest.TestCase):
         self.assertEqual(response("codex", {})["error"]["code"], -32600)
 
     @unittest.skipIf(os.name == "nt", "test fixture uses a POSIX script")
-    def test_native_codex_protocol_and_subscription_only(self):
+    def test_native_codex_protocol_and_api_login(self):
         binary = self.tmp / "codex"
         binary.write_text("#!/usr/bin/env python3\n" + (PLUGIN / "tests" / "fake_codex.py").read_text())
         binary.chmod(0o700)
         task = self.tool(
             "claude", "request_task", to="codex", kind="review", files=["Game.cs"], request="inspect"
         )
-        with patch.dict(os.environ, FAKE_ACCOUNT="apiKey"):
+        with patch.dict(os.environ, FAKE_ACCOUNT="invalid"):
             self.run_cli("watch", "codex", "--once", "--codex-bin", str(binary))
         job = self.tool("codex", "check_inbox")["jobs"][0]
         self.assertEqual(job["state"], "queued")
-        self.assertIn("ChatGPT login required", job["error"])
+        self.assertIn("Codex login or API key required", job["error"])
         self.run_cli("retry", job["id"])
-        with patch.dict(os.environ, OPENAI_API_KEY="must-not-forward", FAKE_ACCOUNT="chatgpt"):
+        with patch.dict(os.environ, OPENAI_API_KEY="local-test", FAKE_ACCOUNT="apiKey"):
             self.run_cli("watch", "codex", "--once", "--codex-bin", str(binary))
         result = self.tool("claude", "get_context", task_id=task["id"])
         self.assertEqual(result["state"], "done")
