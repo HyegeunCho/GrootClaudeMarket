@@ -14,6 +14,7 @@ import zlib
 from pathlib import Path
 
 from continuity import clean_update
+from memory_admin import MEMORY_TOOLS
 from work import HELD, SCHEMAS, VISIBLE, Work
 
 AGENTS = ("codex", "claude", "antigravity")
@@ -440,7 +441,7 @@ def request_profiles(to, defaults, profiles, model, effort):
 
 class Store(Work):
     def __init__(self, project, agent):
-        require(agent in (*AGENTS, GAMEOPS), "Unknown agent")
+        require(agent in (*AGENTS, GAMEOPS, "terminal"), "Unknown agent")
         self.agent = agent
         self.root = Path(project).resolve(strict=True)
         db = db_path(self.root)
@@ -467,6 +468,7 @@ class Store(Work):
 
     def run(self, method, **args):
         require(self.agent != GAMEOPS or method in SENDER_TOOLS, "GameOps is sender-only")
+        require(self.agent != "terminal" or method in MEMORY_TOOLS, "Local memory commands only")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.now = int(time.time())
@@ -475,6 +477,9 @@ class Store(Work):
                 raise RegistrationEnded("Project was unregistered. Reopen the project after registration.")
             self.config = self.one("SELECT * FROM settings WHERE id=1")
             require(self.config["root"] == str(self.root), "Project registration mismatch")
+            # Never perform incidental retention or recovery during a memory lookup or deletion preview.
+            if method in MEMORY_TOOLS:
+                return getattr(self, method)(**args)
             self.recover()
             if self.now - self.config["cleaned"] >= DAY and method not in ("cleanup", "unregister"):
                 self.cleanup()
@@ -549,6 +554,7 @@ class Store(Work):
             "groups": True,
             "work_protocol": 1,
             "memory_protocol": 1,
+            "memory_management": 1,
             "receivers": {a: {"mode": "cli", **defaults[a]} for a in AGENTS},
             "request_policy": {"version": 1, "scopes": ["project", "files"], "permissions": ["read", "test", "edit"]},
             "gameops_protocol": 1,
@@ -777,10 +783,16 @@ class Store(Work):
             self.export_request(task)
         return self.get_status(key)
 
+    @staticmethod
+    def request_markdown(task):
+        return f"# {task['id']}\n\n{task['request']}\n\n" + "\n".join("- " + f for f in task["files"])
+
+    @staticmethod
+    def result_markdown(role, data):
+        return f"# {role} · {data['status']}\n\n{data['summary']}\n\n{data['evidence']}"
+
     def export_request(self, task):
-        key = task["id"]
-        self.export(key, "request.md", f"# {key}\n\n{task['request']}\n\n" +
-                    "\n".join("- " + f for f in task["files"]))
+        self.export(task["id"], "request.md", self.request_markdown(task))
 
     def request_group(self, tasks):
         require(self.agent in AGENTS and 1 <= len(tasks) <= 3, "Choose one to three tasks")
@@ -1098,7 +1110,7 @@ class Store(Work):
         self.export(
             task["id"],
             f"v{job['revision']}-{role}-{self.agent}-{job_id}.md",
-            f"# {role} · {status}\n\n{summary}\n\n{evidence}",
+            self.result_markdown(role, details),
         )
         if task.get("stop_requested"):
             self.finish(task, "interrupted")

@@ -184,7 +184,7 @@ class AppServer:
                 notifications.append(event)
 
     def initialize(self):
-        self.rpc("initialize", {"clientInfo": {"name": "agent_bridge", "version": "3.2.0"}})
+        self.rpc("initialize", {"clientInfo": {"name": "agent_bridge", "version": "3.3.0"}})
         self.send({"method": "initialized"})
         account = self.rpc("account/read", {"refreshToken": False}).get("account")
         require(account and account.get("type") in ("chatgpt", "apiKey", "chatgptAuthTokens"),

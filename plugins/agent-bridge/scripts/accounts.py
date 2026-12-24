@@ -12,6 +12,7 @@ from pathlib import Path
 
 import subscription as cli
 import usage_panel
+from memory_admin import management_commands, status_lines
 from receivers import AppServer
 from store import AGENTS, Store, project_root, validate_profile
 
@@ -273,13 +274,14 @@ def routes(agent, receiver, root):
 
 
 def status(path=None):
-    root, receivers, recent = None, {}, {}
+    root, receivers, recent, memory = None, {}, {}, None
     if path:
         with contextlib.suppress(ValueError, OSError, sqlite3.Error):
             registered = project_root(path)
             with contextlib.closing(Store(registered, "codex")) as store:
                 receivers = store.run("list_agents")["receivers"]
                 recent = store.run("account_activity")
+                memory = store.run("memory_stats")
                 root = registered
     pending = []
 
@@ -311,6 +313,7 @@ def status(path=None):
         "project": str(root) if root else None,
         "receivers": receivers,
         "activity": recent,
+        "memory": memory or {"available": False, "commands": management_commands()},
         "accounts": rows,
         "checked_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
     }
@@ -405,4 +408,5 @@ def text(report):
             "Codex Usage & Billing · Claude Settings → Usage / Console Billing · Antigravity /credits",
         ]
     )
+    lines.extend(["", *status_lines(report.get("memory"))])
     return "\n".join(lines)

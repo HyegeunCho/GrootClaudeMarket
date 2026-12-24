@@ -40,6 +40,8 @@ FILES = (
     "scripts/chat.py",
     "scripts/work.py",
     "scripts/continuity.py",
+    "scripts/memory_admin.py",
+    "scripts/memory_cli.py",
     "scripts/progress.py",
     "scripts/receivers.py",
     "scripts/store.py",

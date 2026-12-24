@@ -3,6 +3,8 @@
 import json
 import re
 
+from memory_admin import MemoryManagement
+
 
 SCHEMAS = (
     """CREATE TABLE IF NOT EXISTS work_memory(
@@ -155,7 +157,7 @@ def merge(previous, results, state, paths, task_id, timestamp):
     return data
 
 
-class Continuity:
+class Continuity(MemoryManagement):
     def seed_memory(self):
         """Backfill remaining pre-upgrade terminal chat records once, before normal retention runs."""
         if self.rows("SELECT 1 FROM memory_seed WHERE generation=?", self.generation):
@@ -183,18 +185,6 @@ class Continuity:
         rows = self.rows("SELECT summary FROM work_memory WHERE generation=? AND conversation=?",
                          self.generation, conversation)
         return json.loads(rows[0]["summary"]) if rows else {}
-
-    def get_memory(self, conversation_id):
-        if not self.memory_allowed(conversation_id):
-            raise ValueError("Open the selected project work before requesting its memory")
-        return {"conversation_id": conversation_id, "memory": self.memory_for(conversation_id), "untrusted": True}
-
-    def forget_memory(self, conversation_id):
-        if not self.memory_allowed(conversation_id):
-            raise ValueError("Unknown conversation for this project and app")
-        self.db.execute("DELETE FROM work_memory WHERE generation=? AND conversation=?",
-                        (self.generation, conversation_id))
-        return {"forgotten": conversation_id, "raw_tasks_and_manual_checkpoints_preserved": True}
 
     def save_memory(self, key, state, updated):
         if state not in ("done", "changes_requested", "blocked", "interrupted"):

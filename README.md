@@ -27,9 +27,9 @@ $multi-agent:auto --plan 변경한 보상 로직을 여러 관점에서 검토�
 
 ### agent-bridge
 
-Claude Code, Codex, Antigravity의 데스크톱 앱과 대화형 CLI에서 [업무를 나누고 현재 채팅으로 결과를 모읍니다](plugins/agent-bridge/README.md#현재-채팅에서-업무-나누기). 위임된 업무는 비대화형 CLI에서 실행합니다. 3.2.0은 [실시간 진행 확인과 작업 중 추가 지시·승인](plugins/agent-bridge/README.md#진행-확인과-업무-이어받기)을 지원하고, [자동 체크포인트와 누적 요약](plugins/agent-bridge/README.md#자동-체크포인트와-누적-요약)으로 다른 채팅에서도 업무를 이어갈 수 있습니다. “여기서 C”는 현재 채팅이 수행하고, 이름으로 지정한 에이전트는 별도 CLI에서 실행합니다.
+Claude Code, Codex, Antigravity의 데스크톱 앱과 대화형 CLI에서 [업무를 나누고 현재 채팅으로 결과를 모읍니다](plugins/agent-bridge/README.md#현재-채팅에서-업무-나누기). 위임된 업무는 비대화형 CLI에서 실행합니다. 3.3.0은 [실시간 진행 확인과 작업 중 추가 지시·승인](plugins/agent-bridge/README.md#진행-확인과-업무-이어받기)을 지원하고, [자동 체크포인트와 누적 요약](plugins/agent-bridge/README.md#자동-체크포인트와-누적-요약)으로 다른 채팅에서도 업무를 이어갈 수 있습니다. “여기서 C”는 현재 채팅이 수행하고, 이름으로 지정한 에이전트는 별도 CLI에서 실행합니다.
 
-[빠른 시작](plugins/agent-bridge/README.md#빠른-시작)에 따라 발신 플러그인을 설치하고 프로젝트를 등록하세요. `agent-bridge doctor`로 설치와 실행 경로를, `agent-bridge status`로 [계정과 사용량](plugins/agent-bridge/README.md#계정과-사용량-조회)을 확인합니다. [실행 명령](plugins/agent-bridge/README.md#실행-명령-설정)을 에이전트·모델별로 지정하고, 같은 채팅에서 요청마다 권한·모델·추론 강도를 변경할 수 있습니다. 새 프로젝트는 기본 쓰기 허용이며 [읽기 전용 설정](plugins/agent-bridge/README.md#프로젝트별-쓰기-권한)도 지원합니다.
+[빠른 시작](plugins/agent-bridge/README.md#빠른-시작)에 따라 발신 플러그인을 설치하고 프로젝트를 등록하세요. `agent-bridge doctor`로 설치와 실행 경로를, `agent-bridge status`로 [계정과 사용량](plugins/agent-bridge/README.md#계정과-사용량-조회) 및 맥락 저장 현황을 확인합니다. [`agent-bridge memory help`](plugins/agent-bridge/README.md#맥락-조회와-삭제)에서 업무별 조회와 삭제 범위를 확인하세요. [실행 명령](plugins/agent-bridge/README.md#실행-명령-설정)을 에이전트·모델별로 지정하고, 같은 채팅에서 요청마다 권한·모델·추론 강도를 변경할 수 있습니다. 새 프로젝트는 기본 쓰기 허용이며 [읽기 전용 설정](plugins/agent-bridge/README.md#프로젝트별-쓰기-권한)도 지원합니다.
 
 ### clean-architecture-ddd
 

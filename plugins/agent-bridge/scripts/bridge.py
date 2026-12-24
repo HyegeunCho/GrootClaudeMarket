@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import accounts
 import doctor
 import installer
+import memory_cli
+from memory_admin import status_lines
 import subscription
 from chat import Chat
 from protocol import call, serve
@@ -53,6 +55,7 @@ def local_market(destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    memory_cli.add_commands(commands)
     bundle = commands.add_parser("local-market", help="Prepare an isolated local plugin catalog")
     bundle.add_argument("destination")
     commands.add_parser("cli-config", help="Create missing per-agent command files without overwriting customizations")
@@ -125,9 +128,9 @@ def main():
             sub.add_argument("arguments", nargs="?", default="{}", help="JSON object (use - for stdin)")
         if name == "status":
             sub.add_argument("task", nargs="?")
-            sub.add_argument("--json", action="store_true", help="Print account status as JSON")
+            sub.add_argument("--json", action="store_true", help="Print account and project memory status as JSON")
             sub.add_argument("--local", action="store_true", help="Project ledger only. Skip account probes.")
-            sub.add_argument("--text", action="store_true", help="Show a readable account summary")
+            sub.add_argument("--text", action="store_true", help="Show a readable status including project memory")
         if name == "retry":
             sub.add_argument("job", nargs="?", help="Default: every job whose delivery failed")
     args = parser.parse_args()
@@ -156,6 +159,8 @@ def manage(args):
 
 
 def execute(args):
+    if args.command in ("help", "memory"):
+        return memory_cli.run(args, project_path)
     if args.command == "cli-config":
         return subscription.init_config()
     if args.command == "check-cli":
@@ -221,9 +226,14 @@ def execute(args):
         if args.command == "status":
             if args.task:
                 return store.run("get_context", task_id=args.task)
+            agents = store.run("list_agents")
+            memory = store.run("memory_stats")
+            if args.text:
+                return print("\n".join([str(root), *status_lines(memory)]))
             return {
-                **store.run("list_agents"),
+                **agents,
                 **(report or {}),
+                "memory": memory,
                 "tasks": store.rows(
                     """SELECT t.id,t.owner,t.state,t.revision,t.updated,c.group_id,c.label,
                               (SELECT event FROM work_events e WHERE e.task=t.id ORDER BY seq DESC LIMIT 1) AS latest

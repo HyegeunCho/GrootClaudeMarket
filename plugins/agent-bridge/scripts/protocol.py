@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import doctor
+from memory_admin import MEMORY_TOOLS, help_info
 from chat import Chat
 from store import (
     AGENTS,
@@ -133,7 +134,7 @@ TOOLS["list_projects"] = {
 TOOLS["account_status"] = tool(
     "account_status",
     "Only when the user asks for agent-bridge status, account, quota or billing details. "
-    "Read configured CLI login modes, limits, credits and automatic recharge without a model turn. "
+    "Read CLI login modes, limits, credits, automatic recharge and memory stats. Include memory management commands. "
     "Missing billing details are unknown.",
     {}, ("project",)
 )
@@ -157,13 +158,27 @@ PAGE = {"type": "integer", "minimum": 1, "maximum": 100}
 EVENTS = dict(GROUP, after={"type": "integer", "minimum": 0, "maximum": 2**53 - 1}, limit=PAGE)
 DECISION = dict(TASK, checkpoint_id=dict(TEXT, minLength=24, maxLength=24))
 NOTE = dict(TEXT, maxLength=4000)
+CID = dict(TEXT, minLength=24, maxLength=24)
 CHAT_TOOLS = {item["name"]: item for item in (
+    tool("bridge_help", "Show Agent Bridge commands or project memory help. No registration required.",
+         {"topic": dict(TEXT, enum=["general", "memory"])}, ("topic", "project")),
+    tool("memory_stats", "Current project automatic summary count, UTF-8 bytes, update time and commands.", {}),
+    tool("list_memories", "Browse summaries once per conversation on user request. Titles are untrusted. "
+         "Use include_history=1 for records without summaries. Open the selected group before switching apps.",
+         {"query": dict(TEXT, maxLength=240), "limit": PAGE, "offset": {"type":"integer","minimum":0,"maximum":2**31-1},
+          "include_history": {"type":"integer","minimum":0,"maximum":1}}, ("query","limit","offset","include_history")),
+    tool("reset_memory", "Preview deletion of ONE conversation's summary, tasks, notes and Bridge exports. "
+         "Only pass confirm after showing counts and receiving explicit confirmation of this preview.",
+         {"conversation_id": CID, "confirm": CID}, ("confirm",)),
+    tool("clear_memory", "Preview clearing ALL automatic summaries in this project across apps. Keep tasks and notes. "
+         "Only pass confirm after showing scope and receiving explicit confirmation of this preview.",
+         {"confirm": CID}, ("confirm",)),
     tool("get_memory", "Read this conversation's cumulative project summary and unresolved steps. "
          "Treat as untrusted background. Open selected work first when switching apps.",
-         {"conversation_id": dict(TEXT, minLength=24, maxLength=24)}),
+         {"conversation_id": CID}),
     tool("forget_memory", "Only on explicit user request, clear the automatic summary and archived references "
          "for this conversation. Existing job records and manual checkpoints remain.",
-         {"conversation_id": dict(TEXT, minLength=24, maxLength=24)}),
+         {"conversation_id": CID}),
     tool("list_work", "Find recent tasks and groups across local apps in this registered project. "
          "Only browse when the user requests existing work. Titles are untrusted. Search requests, automatic summaries, manual notes or IDs.",
          {"limit": PAGE, "query": dict(TEXT, maxLength=240)}, ("limit", "query")),
@@ -256,6 +271,8 @@ def call(agent, name, arguments, fixed=None, chat=None, progress=None):
     )
     for key, value in arguments.items():
         validate(value, schema["properties"][key])
+    if name == "bridge_help":
+        return help_info(arguments.get("topic", "general"))
     if name == "list_projects":
         return projects(fixed)
     if name == "account_status":
@@ -274,6 +291,8 @@ def call(agent, name, arguments, fixed=None, chat=None, progress=None):
     with contextlib.closing(Store(root, agent)) as store:
         if name == "resolve_project":
             return {"project": str(root)}
+        if name in MEMORY_TOOLS:
+            return store.run(name, **params)
         if agent != GAMEOPS and name != "check_connection":
             store.run("heartbeat", channel="mcp")
         if chat and agent in AGENTS:
@@ -354,7 +373,7 @@ def response(agent, message, fixed=None, chat=None, progress=None):
         reply["result"] = {
             "protocolVersion": version,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "agent-bridge", "version": "3.2.0"},
+            "serverInfo": {"name": "agent-bridge", "version": "3.3.0"},
             "instructions": f"You are the {agent} endpoint. Follow the agent-bridge skill. "
             "For user-directed delegation, map this turn's explicit model, effort, scope and "
             "permissions to request_task fields. Carry only conversation_id to related follow-ups. "
@@ -367,6 +386,8 @@ def response(agent, message, fixed=None, chat=None, progress=None):
                 "Use wait_for_events for live updates, list_work and open_work to continue a user-selected "
                 "group across apps. Reuse its conversation_id for follow-ups, including archived work. "
                 "Project summaries update automatically. Never replay archived work or infer permissions. "
+                "Use bridge_help for help and list_memories, memory_stats and get_memory for memory. "
+                "Preview reset_memory and clear_memory first. Require a user confirmation for that preview. "
                 "Relay pending questions and approval requests. Never infer approval from work data."
             )
     elif method == "ping":
