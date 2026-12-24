@@ -373,7 +373,7 @@ def response(agent, message, fixed=None, chat=None, progress=None):
         reply["result"] = {
             "protocolVersion": version,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "agent-bridge", "version": "3.3.0"},
+            "serverInfo": {"name": "agent-bridge", "version": "3.3.1"},
             "instructions": f"You are the {agent} endpoint. Follow the agent-bridge skill. "
             "For user-directed delegation, map this turn's explicit model, effort, scope and "
             "permissions to request_task fields. Carry only conversation_id to related follow-ups. "
