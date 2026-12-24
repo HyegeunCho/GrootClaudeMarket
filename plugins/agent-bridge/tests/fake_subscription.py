@@ -174,6 +174,31 @@ else:
             )
             Path("unlisted.txt").write_text("ignored")
     result = {"status": "done", "summary": model, "evidence": effort}
+    if context["request"].startswith("long:"):
+        turn = int(context["request"].split(":")[1])
+        schema = json.loads(args[args.index("--json-schema") + 1])
+        assert "continuity" in schema["required"]
+        memory = context["work"]["memory"]
+        decisions = []
+        if turn == 1:
+            assert not memory
+            decisions = [{"topic": "format", "value": "v1"}, {"topic": "legacy", "value": "keep readable"}]
+        else:
+            assert memory["turns"] == turn - 1
+            assert memory["goal"] == "보상 중복 방지"
+            assert memory["brief"] == f"initial constraint and milestone {turn - 1}"
+            assert memory["next_steps"] == "test offline"
+            if turn == 3:
+                decisions = [{"topic": "format", "value": "v2"}]
+            if turn >= 9:
+                assert not context["history"]
+                assert not context["work"]["notes"]
+                assert {"topic": "format", "value": "v2"} in memory["decisions"]
+                assert {"topic": "legacy", "value": "keep readable"} in memory["decisions"]
+        result.update(summary=f"step {turn}", continuity={
+            "goal": "보상 중복 방지" if turn == 1 else "follow-up",
+            "brief": f"initial constraint and milestone {turn}", "decisions": decisions,
+            "next_steps": "test offline" if turn < 9 else ""})
     if context["request"] == "interactive":
         import time
 

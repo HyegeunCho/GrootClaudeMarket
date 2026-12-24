@@ -13,6 +13,7 @@ import unicodedata
 import zlib
 from pathlib import Path
 
+from continuity import clean_update
 from work import HELD, SCHEMAS, VISIBLE, Work
 
 AGENTS = ("codex", "claude", "antigravity")
@@ -456,6 +457,7 @@ class Store(Work):
                 if not registration["active"]:
                     raise RegistrationEnded("Unregistered workspace. Run bridge.py init to re-enable.")
                 self.generation = registration["generation"]
+                self.seed_memory()
         except Exception:
             self.db.close()
             raise
@@ -546,6 +548,7 @@ class Store(Work):
             "chat_execution": "cli",
             "groups": True,
             "work_protocol": 1,
+            "memory_protocol": 1,
             "receivers": {a: {"mode": "cli", **defaults[a]} for a in AGENTS},
             "request_policy": {"version": 1, "scopes": ["project", "files"], "permissions": ["read", "test", "edit"]},
             "gameops_protocol": 1,
@@ -622,9 +625,11 @@ class Store(Work):
         """Carry conclusions only. Never replay old instructions, leases or profile selections."""
         rows = self.rows("""SELECT t.id,t.revision,t.state FROM request_policy p JOIN tasks t ON t.id=p.task
                             LEFT JOIN chat_tasks c ON c.task=t.id
-                            WHERE p.conversation=? AND ((c.task IS NULL AND t.owner=?) OR (""" + VISIBLE +
-                         """)) ORDER BY t.rowid DESC LIMIT 5""", conversation, self.agent, *self.visible_args())
-        require(rows, "Unknown conversation for this project and sender")
+                            WHERE p.conversation=? AND (?='files' OR p.scope='project')
+                            AND ((c.task IS NULL AND t.owner=?) OR (""" + VISIBLE +
+                         """)) ORDER BY t.rowid DESC LIMIT 5""", conversation, scope, self.agent, *self.visible_args())
+        require(rows or (scope == "project" and self.memory_allowed(conversation)),
+                "Unknown conversation for this project and sender")
         if scope != "project":
             return []
         history = []
@@ -862,6 +867,7 @@ class Store(Work):
     def finish(self, task, state):
         key = task["id"]
         if self.rows("SELECT 1 FROM chat_tasks WHERE task=?", key):
+            self.save_memory(key, state, self.now)
             self.event(key, "task_" + state)
             self.db.execute("DELETE FROM work_hold WHERE task=?", (key,))
         self.db.execute("UPDATE tasks SET state=?,updated=? WHERE id=?", (state, self.now, key))
@@ -1031,7 +1037,8 @@ class Store(Work):
         return not task.get("stop_requested") and (
             bool(self.config["writable"]) or not can_write({**job, **self.job_profile(job)}))
 
-    def submit_result(self, job_id, token, status, summary, evidence="", answer=None):
+    def submit_result(self, job_id, token, status, summary, evidence="", answer=None, continuity=None,
+                      memory_base=None):
         job = self.active(job_id, token)
         task = self.task(job["task"])
         role = job["kind"]
@@ -1052,6 +1059,10 @@ class Store(Work):
         if role in ("qa", "review") and status != "blocked":
             require(evidence.strip(), "Provide review or test evidence")
         details = {"status": status, "summary": summary, "evidence": evidence}
+        if continuity is not None and status in ("done", "changes_requested") and task.get("scope") == "project":
+            details["continuity"] = clean_update(continuity)
+            if memory_base is not None:
+                details["memory_base"] = memory_base or None
         read_answer = task["owner"] == GAMEOPS and role != "implement"
         if answer is not None:
             require(

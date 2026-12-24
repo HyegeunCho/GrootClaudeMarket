@@ -17,6 +17,16 @@ for line in sys.stdin:
     if "method" not in msg:
         assert msg.get("error") and msg["id"] == "no-escalation"
         outcome = {"status": "done", "summary": "검사 완료", "evidence": "Game.cs line 1"}
+        if data.get("request", "").startswith("long:"):
+            turn = int(data["request"].split(":")[1])
+            memory = data["work"]["memory"]
+            assert memory["turns"] == turn - 1
+            assert memory["goal"] == "보상 중복 방지"
+            assert "initial constraint" in memory["brief"]
+            assert memory["next_steps"] == "test offline"
+            outcome.update(summary=f"step {turn}", continuity={
+                "goal": "follow-up", "brief": f"initial constraint and milestone {turn}",
+                "decisions": [], "next_steps": "test offline"})
         if data.get("request", "").startswith("sum:"):
             key = data["request"].split(":")[1]
             values = json.loads(Path("work.json").read_text())[key]
@@ -85,6 +95,10 @@ for line in sys.stdin:
         assert params["threadId"] == "t"
         data = json.loads(params["input"][0]["text"])
         if "work" in data:
+            if data.get("scope") == "project":
+                assert "continuity" in params["outputSchema"]["required"]
+            else:
+                assert "continuity" not in params["outputSchema"]["required"]
             assert "needs_input" in params["outputSchema"]["properties"]["status"]["enum"]
             send(method="item/started", params={"threadId": "t", "turnId": "turn",
                                                 "item": {"type": "commandExecution", "command": "never-log"}})

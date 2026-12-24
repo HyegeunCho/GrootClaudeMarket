@@ -16,7 +16,8 @@ from pathlib import Path
 
 from locking import exclusive
 from progress import Progress, stream
-from receivers import WORK_RULES, WORK_SCHEMA
+from continuity import MEMORY_RULES
+from receivers import PROJECT_SCHEMA, WORK_RULES, WORK_SCHEMA, result_fields
 from receivers import ANSWER_SCHEMA, OUTPUT_SCHEMA, AppServer, codex_binary, lease_check, project_rules
 from store import (
     AGENTS,
@@ -358,7 +359,7 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None, p
         else OUTPUT_SCHEMA
     )
     if progress:
-        schema = WORK_SCHEMA
+        schema = PROJECT_SCHEMA if "memory" in context["work"] else WORK_SCHEMA
     writable = context["current_job"]["kind"] == "implement"
     discover = context.get("project_ref") == "discover"
     direct = context.get("scope") == "project" or discover
@@ -402,7 +403,7 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None, p
             + json.dumps(context, ensure_ascii=False)
         )
     if progress:
-        instructions = WORK_RULES + " " + instructions
+        instructions = WORK_RULES + " " + (MEMORY_RULES if schema is PROJECT_SCHEMA else "") + instructions
     if agent == "claude":
         model = profile.get("model", "sonnet")
         args = [
@@ -539,7 +540,7 @@ def isolated_job(store, claim, binary, profile, context):
             ANSWER_SCHEMA if context["owner"] == GAMEOPS and claim["kind"] != "implement" else OUTPUT_SCHEMA
         )
         require(
-            isinstance(result, dict) and set(result) == set(schema["required"]), "Invalid CLI result fields"
+            result_fields(result, schema), "Invalid CLI result fields"
         )
         require(
             result["status"] in (WORK_SCHEMA if progress else schema)["properties"]["status"]["enum"]
@@ -650,9 +651,9 @@ def execute(store, claim, profile):
         observed = {}
         context["current_job"].update(profile)
         result = invoke(agent, binary, store.root, profile, context, check=check, observed=observed, progress=progress)
-        schema = ANSWER_SCHEMA if discovery else OUTPUT_SCHEMA
+        schema = ANSWER_SCHEMA if discovery else (PROJECT_SCHEMA if progress else OUTPUT_SCHEMA)
         require(
-            isinstance(result, dict) and set(result) == set(schema["required"]), "Invalid CLI result fields"
+            result_fields(result, schema), "Invalid CLI result fields"
         )
         if discovery and result["status"] != "done" and result["answer"] == "":
             result.pop("answer")
@@ -696,6 +697,8 @@ def run_claim(store, claim):
             png = verify_png(store.root / output)
             note = f"PNG {output} ({png['width']}x{png['height']}, {png['bytes']} bytes)"
             result["evidence"] = (note + "\n" + result.get("evidence", ""))[:4000]
+        if "continuity" in result:
+            receipt["memory_base"] = claim["context"]["work"]["memory"].get("task_id", "")
         store.run("submit_result", **receipt, **result)
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, RuntimeError, subprocess.SubprocessError) as exc:
         reason = str(exc)[:240] if type(exc) is ValueError else "CLI response or execution error"

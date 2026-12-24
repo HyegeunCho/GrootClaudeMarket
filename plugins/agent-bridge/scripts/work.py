@@ -3,8 +3,11 @@
 import json
 import secrets
 
+from continuity import Continuity, SCHEMAS as MEMORY_SCHEMAS
+
 
 SCHEMAS = (
+    *MEMORY_SCHEMAS,
     """CREATE TABLE IF NOT EXISTS work_access(
        task TEXT REFERENCES tasks(id) ON DELETE CASCADE, agent TEXT, PRIMARY KEY(task,agent))""",
     """CREATE TABLE IF NOT EXISTS work_events(
@@ -29,7 +32,7 @@ def check(ok, message):
         raise ValueError(message)
 
 
-class Work:
+class Work(Continuity):
     def visible_args(self):
         return self.generation, self.agent, self.agent
 
@@ -50,11 +53,25 @@ class Work:
                             AND instr(lower(m.body),lower(?))))
                             ORDER BY t.updated DESC,t.rowid DESC LIMIT ?""",
                          self.generation, query, query, query, query, query, limit)
-        return {"project": str(self.root), "tasks": rows, "untrusted": True}
+        found = {r["task_id"] for r in rows}
+        for row in self.find_memories(query, limit):
+            if row["task_id"] in found:
+                continue
+            memory = json.loads(row.pop("summary"))
+            row["title"] = (memory.get("goal") or memory.get("first_result") or row["state"])[:120]
+            row["archived"] = bool(row["archived"])
+            rows.append(row)
+        rows.sort(key=lambda r: r["updated"], reverse=True)
+        return {"project": str(self.root), "tasks": rows[:limit], "untrusted": True}
 
     def open_work(self, group_id):
         rows = self.rows("SELECT task FROM chat_tasks WHERE group_id=? AND generation=?", group_id, self.generation)
-        check(rows, "Unknown group for this project or registration")
+        if not rows:
+            return self.archived_work(group_id)
+        for row in rows:
+            task = self.task(row["task"])
+            if task.get("scope") == "project":
+                self.grant_memory(task["conversation_id"], self.agent)
         self.db.executemany("INSERT OR IGNORE INTO work_access VALUES(?,?)",
                             [(r["task"], self.agent) for r in rows])
         return self.get_group_status(group_id, results=True)
@@ -123,7 +140,11 @@ class Work:
                           self.generation, key, task["scope"], task["conversation_id"], key, task["owner"], task["owner"])
         changes = self.rows("""SELECT detail FROM work_events WHERE task=? AND event='files'
                               ORDER BY seq DESC LIMIT 3""", key)
-        return {"notes": list(reversed(notes)), "recent_changes": [json.loads(r["detail"]) for r in changes]}
+        work = {"notes": list(reversed(notes)), "recent_changes": [json.loads(r["detail"]) for r in changes]}
+        if task["scope"] == "project":
+            cid = task["conversation_id"]
+            work["memory"] = self.memory_for(cid) if self.memory_allowed(cid, task["owner"]) else {}
+        return work
 
     def hold(self, task, target, question="", job=None):
         key = task["id"]

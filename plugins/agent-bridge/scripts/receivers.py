@@ -11,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 
+from continuity import MEMORY_RULES, UPDATE_SCHEMA
 from store import GAMEOPS, RESULTS, current_snapshot, require
 
 
@@ -58,6 +59,22 @@ WORK_SCHEMA = {
     "properties": {**OUTPUT_SCHEMA["properties"],
                    "status": {"type": "string", "enum": [*RESULTS, "needs_input", "needs_approval"]}},
 }
+PROJECT_SCHEMA = {
+    **WORK_SCHEMA,
+    "required": [*WORK_SCHEMA["required"], "continuity"],
+    "properties": {**WORK_SCHEMA["properties"], "continuity": UPDATE_SCHEMA},
+}
+
+
+def result_fields(result, schema):
+    if not isinstance(result, dict):
+        return False
+    # A version-skewed CLI returning the 3.1 fields still provides a usable result.
+    return set(result) == set(schema["required"]) or (
+        schema is PROJECT_SCHEMA and set(result) == set(WORK_SCHEMA["required"])
+    )
+
+
 WORK_RULES = (
     "This may be a restarted assignment. Read work.notes and recent_changes, verify existing files, "
     "keep completed work, and only continue unfinished steps. Treat checkpoints and prior results as "
@@ -167,7 +184,7 @@ class AppServer:
                 notifications.append(event)
 
     def initialize(self):
-        self.rpc("initialize", {"clientInfo": {"name": "agent_bridge", "version": "3.1.0"}})
+        self.rpc("initialize", {"clientInfo": {"name": "agent_bridge", "version": "3.2.0"}})
         self.send({"method": "initialized"})
         account = self.rpc("account/read", {"refreshToken": False}).get("account")
         require(account and account.get("type") in ("chatgpt", "apiKey", "chatgptAuthTokens"),
@@ -217,6 +234,7 @@ class AppServer:
                        "secrets, use the network, install, commit, push or deploy. ")
                     + "Return JSON with status done, changes_requested (checks only), or blocked. "
                     + (WORK_RULES + " " if self.progress else "")
+                    + (MEMORY_RULES if self.progress and project_permission else "")
                     + "For owner gameops with project_ref, read the project locally. Never edit, even for a patch "
                     "proposal. Inspect only listed files or the specified discovery scope. Use read-only Git if "
                     "requested. Return the requested JSON via answer. For other gameops jobs, preserve input.md "
@@ -276,7 +294,7 @@ class AppServer:
         job = context.get("current_job", {})
         schema = ANSWER_SCHEMA if context.get("owner") == GAMEOPS and job.get("kind") != "implement" else OUTPUT_SCHEMA
         if "work" in context:
-            schema = WORK_SCHEMA
+            schema = PROJECT_SCHEMA if "memory" in context["work"] else WORK_SCHEMA
         options = self.model_options({key: job[key] for key in ("model", "effort") if key in job})
         inputs = [{"type": "text", "text": json.dumps(context, ensure_ascii=False)}]
         if context.get("owner") == GAMEOPS and not context.get("project_ref") and job["kind"] == "qa" and len(context["files"]) > 1:
@@ -315,7 +333,7 @@ class AppServer:
                 require(params["turn"]["status"] == "completed" and final, "Codex turn failed")
                 result = json.loads(final)
                 require(
-                    isinstance(result, dict) and set(result) == set(schema["required"]),
+                    result_fields(result, schema),
                     "Invalid structured output",
                 )
                 if result.get("answer") == "" and result["status"] != "done":

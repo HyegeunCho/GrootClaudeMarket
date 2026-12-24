@@ -157,6 +157,6 @@ class Projects(unittest.TestCase):
         packaged = Path(self.cli("local-market", str(self.a.parent / "market"))["plugin"])
         for host in ("claude", "antigravity", "codex"):
             manifest = json.loads((packaged / f".{host}-plugin/plugin.json").read_text())
-            self.assertEqual(manifest["version"], "3.1.0")
+            self.assertEqual(manifest["version"], "3.2.0")
         info = response("claude", {"jsonrpc": "2.0", "id": 1, "method": "initialize"})["result"]
-        self.assertEqual(info["serverInfo"]["version"], "3.1.0")
+        self.assertEqual(info["serverInfo"]["version"], "3.2.0")
