@@ -38,6 +38,8 @@ FILES = (
     "scripts/installer.py",
     "scripts/protocol.py",
     "scripts/chat.py",
+    "scripts/work.py",
+    "scripts/progress.py",
     "scripts/receivers.py",
     "scripts/store.py",
     "skills/agent-bridge/SKILL.md",

@@ -33,10 +33,12 @@ class Chat:
             if group["group_id"] in self.errors:
                 raise ValueError("CLI dispatch failed. Check project registration and task status before resuming.")
             for task in group["tasks"]:
+                if task["state"] != "running" or task.get("stop_requested"):
+                    continue
                 for job in task["jobs"]:
                     if job["state"] != "queued" or job["kind"] == "report":
                         continue
-                    key = (store.root, store.generation, store.agent, group["group_id"], job["agent"])
+                    key = (store.root, store.generation, task["owner"], group["group_id"], job["agent"])
                     if key not in self.active:
                         self.active.add(key)
                         self.pool.submit(self._work, key)

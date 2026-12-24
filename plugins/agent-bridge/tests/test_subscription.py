@@ -328,7 +328,7 @@ class Process(Fixture):
         for change in ("edit", "revoke"):
             task = self.request(kind="implement", scope="files")
 
-            def invoke(agent, binary, cwd, profile, context, change=change):
+            def invoke(agent, binary, cwd, profile, context, change=change, **options):
                 (cwd / "Game.cs").write_text("agent")
                 if change == "edit":
                     self.file.write_text("user")

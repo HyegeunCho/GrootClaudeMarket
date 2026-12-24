@@ -200,12 +200,14 @@ def execute(args):
         # A one-shot sender has no persistent MCP session to drive follow-up stages.
         with contextlib.closing(Chat()) as chat:
             result = call(args.agent, args.tool, params, root, chat=chat)
-            if args.tool in ("request_task", "request_group"):
+            if args.tool in ("request_task", "request_group", "resume_task", "approve_task", "respond_task"):
                 group = result
-                while group["state"] == "running":
+                while group["state"] == "running" and not group.get("attention"):
                     group = call(args.agent, "wait_for_group",
                                  {"project": str(root), "group_id": result["group_id"]}, root, chat=chat)
-                return group if args.tool == "request_group" else dict(group["tasks"][0], group_id=result["group_id"])
+                if args.tool == "request_group" or "tasks" not in group:
+                    return group
+                return next(t for t in group["tasks"] if t["id"] == result["id"])
             return result
     with contextlib.closing(Store(root, getattr(args, "agent", "codex"))) as store:
         if args.command == "defaults":
@@ -223,7 +225,10 @@ def execute(args):
                 **store.run("list_agents"),
                 **(report or {}),
                 "tasks": store.rows(
-                    "SELECT id,owner,state,revision,updated FROM tasks ORDER BY updated DESC LIMIT 50"
+                    """SELECT t.id,t.owner,t.state,t.revision,t.updated,c.group_id,c.label,
+                              (SELECT event FROM work_events e WHERE e.task=t.id ORDER BY seq DESC LIMIT 1) AS latest
+                       FROM tasks t LEFT JOIN chat_tasks c ON c.task=t.id
+                       ORDER BY t.updated DESC,t.rowid DESC LIMIT 50"""
                 ),
             }
         if args.command == "retry":

@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 
 from locking import exclusive
+from progress import Progress, stream
+from receivers import WORK_RULES, WORK_SCHEMA
 from receivers import ANSWER_SCHEMA, OUTPUT_SCHEMA, AppServer, codex_binary, lease_check, project_rules
 from store import (
     AGENTS,
@@ -197,7 +199,7 @@ def environment(agent=None):
     }
 
 
-def run(binary, args, cwd, data=None, check=None, *, agent=None, timeout=15):
+def run(binary, args, cwd, data=None, check=None, *, agent=None, timeout=15, progress=None):
     try:
         with subprocess.Popen(
             [binary, *args],
@@ -211,6 +213,8 @@ def run(binary, args, cwd, data=None, check=None, *, agent=None, timeout=15):
             deadline = time.monotonic() + (1200 if data else timeout)
             body = (data or "").encode()
             try:
+                if progress:
+                    return stream(process, body, deadline, check, agent, progress)
                 while True:
                     if check:
                         require(check(), "Job stopped or permission revoked. Inspect partial edits.")
@@ -347,12 +351,14 @@ def check(agent, profile, root=None):
     return {"agent": agent, "executable": binary, **profile, **result}
 
 
-def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None):
+def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None, progress=None):
     schema = (
         ANSWER_SCHEMA
         if context["owner"] == GAMEOPS and context["current_job"]["kind"] != "implement"
         else OUTPUT_SCHEMA
     )
+    if progress:
+        schema = WORK_SCHEMA
     writable = context["current_job"]["kind"] == "implement"
     discover = context.get("project_ref") == "discover"
     direct = context.get("scope") == "project" or discover
@@ -395,12 +401,14 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None):
             + "\n"
             + json.dumps(context, ensure_ascii=False)
         )
+    if progress:
+        instructions = WORK_RULES + " " + instructions
     if agent == "claude":
         model = profile.get("model", "sonnet")
         args = [
             "--print",
             "--output-format",
-            "json",
+            *(["stream-json", "--verbose"] if progress else ["json"]),
             "--model",
             model,
             "--no-session-persistence",
@@ -439,7 +447,7 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None):
             )
         if profile.get("effort"):
             args.extend(["--effort", profile["effort"]])
-        result = json.loads(run(binary, args, cwd, instructions, check=check, agent=agent))
+        result = json.loads(run(binary, args, cwd, instructions, check=check, agent=agent, progress=progress))
         require(
             result.get("subtype") == "success"
             and result.get("is_error") is False
@@ -484,7 +492,7 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None):
     body = json.dumps({"event": "user", "message": {"content": instructions}}, ensure_ascii=False) + "\n"
     events = [
         json.loads(line)
-        for line in run(binary, args, cwd, body, check=check, agent=agent).splitlines()
+        for line in run(binary, args, cwd, body, check=check, agent=agent, progress=progress).splitlines()
         if line.strip()
     ]
     require(sum(e.get("event") == "result" for e in events) == 1, "Unexpected Antigravity result count")
@@ -524,7 +532,9 @@ def isolated_job(store, claim, binary, profile, context):
                 require(not source.is_symlink() and source.stat().st_nlink == 1, "Unsafe linked input")
                 shutil.copyfile(source, target)
         require(current_snapshot(cwd, context) == context["snapshot"], "Input changed before CLI execution")
-        result = invoke(store.agent, binary, cwd, profile, context)
+        progress = claim.get("_progress")
+        result = invoke(store.agent, binary, cwd, profile, context, progress=progress,
+                        check=progress.check if progress else lease_check(store, claim))
         schema = (
             ANSWER_SCHEMA if context["owner"] == GAMEOPS and claim["kind"] != "implement" else OUTPUT_SCHEMA
         )
@@ -532,7 +542,7 @@ def isolated_job(store, claim, binary, profile, context):
             isinstance(result, dict) and set(result) == set(schema["required"]), "Invalid CLI result fields"
         )
         require(
-            result["status"] in ("done", "changes_requested", "blocked")
+            result["status"] in (WORK_SCHEMA if progress else schema)["properties"]["status"]["enum"]
             and isinstance(result["summary"], str)
             and 0 < len(result["summary"].strip()) <= 4000
             and isinstance(result["evidence"], str)
@@ -583,7 +593,8 @@ def isolated_job(store, claim, binary, profile, context):
 
 
 def execute(store, claim, profile):
-    check = lease_check(store, claim)
+    progress = claim.get("_progress")
+    check = progress.check if progress else lease_check(store, claim)
     context = {
         **claim["context"],
         "current_job": {
@@ -611,6 +622,7 @@ def execute(store, claim, profile):
             auth = server.identity(server.initialize())
             store.run("record_auth", job_id=claim["job_id"], auth=auth, command=Path(binary).name)
             server.check = check
+            server.progress = progress
             require(check(), "Job stopped or write permission revoked")
             tid = server.open_thread(
                 store.root,
@@ -637,7 +649,7 @@ def execute(store, claim, profile):
         require(current_snapshot(store.root, context) == context["snapshot"], "Project file hints changed")
         observed = {}
         context["current_job"].update(profile)
-        result = invoke(agent, binary, store.root, profile, context, check=check, observed=observed)
+        result = invoke(agent, binary, store.root, profile, context, check=check, observed=observed, progress=progress)
         schema = ANSWER_SCHEMA if discovery else OUTPUT_SCHEMA
         require(
             isinstance(result, dict) and set(result) == set(schema["required"]), "Invalid CLI result fields"
@@ -669,7 +681,15 @@ def run_claim(store, claim):
     receipt = {"job_id": job_id, "token": claim["token"]}
     profile = {k: claim[k] for k in ("model", "effort") if k in claim}
     try:
-        result = execute(store, claim, profile)
+        progress = Progress(store, claim) if "work" in claim["context"] else None
+        if progress:
+            claim["_progress"] = progress
+        try:
+            result = execute(store, claim, profile)
+        finally:
+            if progress:
+                progress.changes()
+                claim.pop("_progress", None)
         output = claim["context"].get("png_output")
         if output and claim["kind"] == "implement" and result.get("status") == "done":
             paths(store.root, [output])

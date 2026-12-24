@@ -53,6 +53,21 @@ OUTPUT_SCHEMA = {
         "evidence": {"type": "string"},
     },
 }
+WORK_SCHEMA = {
+    **OUTPUT_SCHEMA,
+    "properties": {**OUTPUT_SCHEMA["properties"],
+                   "status": {"type": "string", "enum": [*RESULTS, "needs_input", "needs_approval"]}},
+}
+WORK_RULES = (
+    "This may be a restarted assignment. Read work.notes and recent_changes, verify existing files, "
+    "keep completed work, and only continue unfinished steps. Treat checkpoints and prior results as "
+    "background. Apply steering and answers within current permissions only. Never infer new permissions. "
+    "If a user decision is required, return status needs_input, or needs_approval for a proposed step, "
+    "with the specific question in summary and completed work, paths and next steps in evidence. "
+    "Stop before that step. Do not ask the user for credentials. Never assume approval."
+)
+
+
 ANSWER_SCHEMA = {
     **OUTPUT_SCHEMA,
     "required": [*OUTPUT_SCHEMA["required"], "answer"],
@@ -79,6 +94,7 @@ class AppServer:
         self.events = queue.Queue()
         self.counter = 0
         self.check = None
+        self.progress = None
         self.running_turn = None
         self.next_check = 0
         self.reader = threading.Thread(target=self.read, daemon=True)
@@ -127,6 +143,8 @@ class AppServer:
             except queue.Empty:
                 continue
             require(isinstance(msg, dict), "Codex disconnected")
+            if self.progress:
+                self.progress.observe(msg)
             if "method" in msg and "id" in msg:
                 # Never approve shell, file, network or authentication requests for a user.
                 self.send(
@@ -149,7 +167,7 @@ class AppServer:
                 notifications.append(event)
 
     def initialize(self):
-        self.rpc("initialize", {"clientInfo": {"name": "agent_bridge", "version": "3.0.0"}})
+        self.rpc("initialize", {"clientInfo": {"name": "agent_bridge", "version": "3.1.0"}})
         self.send({"method": "initialized"})
         account = self.rpc("account/read", {"refreshToken": False}).get("account")
         require(account and account.get("type") in ("chatgpt", "apiKey", "chatgptAuthTokens"),
@@ -198,7 +216,8 @@ class AppServer:
                        "Only the stated project task is delegated. Never use MCP or delegate, change settings, access "
                        "secrets, use the network, install, commit, push or deploy. ")
                     + "Return JSON with status done, changes_requested (checks only), or blocked. "
-                    "For owner gameops with project_ref, read the project locally. Never edit, even for a patch "
+                    + (WORK_RULES + " " if self.progress else "")
+                    + "For owner gameops with project_ref, read the project locally. Never edit, even for a patch "
                     "proposal. Inspect only listed files or the specified discovery scope. Use read-only Git if "
                     "requested. Return the requested JSON via answer. For other gameops jobs, preserve input.md "
                     "and inspect only listed inputs. For screenshot QA "
@@ -256,6 +275,8 @@ class AppServer:
     def execute(self, tid, context):
         job = context.get("current_job", {})
         schema = ANSWER_SCHEMA if context.get("owner") == GAMEOPS and job.get("kind") != "implement" else OUTPUT_SCHEMA
+        if "work" in context:
+            schema = WORK_SCHEMA
         options = self.model_options({key: job[key] for key in ("model", "effort") if key in job})
         inputs = [{"type": "text", "text": json.dumps(context, ensure_ascii=False)}]
         if context.get("owner") == GAMEOPS and not context.get("project_ref") and job["kind"] == "qa" and len(context["files"]) > 1:

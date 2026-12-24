@@ -13,6 +13,8 @@ import unicodedata
 import zlib
 from pathlib import Path
 
+from work import HELD, SCHEMAS, VISIBLE, Work
+
 AGENTS = ("codex", "claude", "antigravity")
 GAMEOPS = "gameops"
 SENDER_TOOLS = frozenset((
@@ -159,7 +161,7 @@ def projects(fixed=None):
 
 def upgrade(con):
     for schema in (REGISTRATION, OPTIONS, CLI_MODES, CLI_GUARD, POLICIES, OBSERVATIONS,
-                   JOB_AUTH, POLICY_GUARD, CHAT_TASKS, CHAT_GUARD):
+                   JOB_AUTH, POLICY_GUARD, CHAT_TASKS, CHAT_GUARD, *SCHEMAS):
         con.execute(schema)
     # Keep 2.x data readable. Never silently replay a task originally sent to an app.
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -435,7 +437,7 @@ def request_profiles(to, defaults, profiles, model, effort):
     return {to: dict(selected, mode="cli")}
 
 
-class Store:
+class Store(Work):
     def __init__(self, project, agent):
         require(agent in (*AGENTS, GAMEOPS), "Unknown agent")
         self.agent = agent
@@ -543,6 +545,7 @@ class Store:
             "execution": "cli",
             "chat_execution": "cli",
             "groups": True,
+            "work_protocol": 1,
             "receivers": {a: {"mode": "cli", **defaults[a]} for a in AGENTS},
             "request_policy": {"version": 1, "scopes": ["project", "files"], "permissions": ["read", "test", "edit"]},
             "gameops_protocol": 1,
@@ -618,8 +621,9 @@ class Store:
     def history(self, conversation, scope):
         """Carry conclusions only. Never replay old instructions, leases or profile selections."""
         rows = self.rows("""SELECT t.id,t.revision,t.state FROM request_policy p JOIN tasks t ON t.id=p.task
-                            WHERE p.conversation=? AND t.owner=? ORDER BY t.rowid DESC LIMIT 5""",
-                         conversation, self.agent)
+                            LEFT JOIN chat_tasks c ON c.task=t.id
+                            WHERE p.conversation=? AND ((c.task IS NULL AND t.owner=?) OR (""" + VISIBLE +
+                         """)) ORDER BY t.rowid DESC LIMIT 5""", conversation, self.agent, *self.visible_args())
         require(rows, "Unknown conversation for this project and sender")
         if scope != "project":
             return []
@@ -630,16 +634,20 @@ class Store:
             for job in self.rows("""SELECT agent,kind,result FROM jobs WHERE task=? AND revision=?
                                     AND kind!='report' AND result IS NOT NULL ORDER BY rowid""",
                                  row["id"], row["revision"]):
+                result = json.loads(job["result"])
                 history.append({"agent": job["agent"], "kind": job["kind"],
-                                "summary": json.loads(job["result"])["summary"][:1200]})
+                                "summary": result["summary"][:1200], "evidence": result.get("evidence", "")[:600]})
         return history[-8:]
 
     def enqueue(self, task, agent, kind):
+        job_id = ident()
         self.db.execute(
             """INSERT INTO jobs(id,task,revision,agent,kind,state)
                            VALUES(?,?,?,?,?,'queued')""",
-            (ident(), task["id"], task["revision"], agent, kind),
+            (job_id, task["id"], task["revision"], agent, kind),
         )
+        if self.rows("SELECT 1 FROM chat_tasks WHERE task=?", task["id"]):
+            self.event(task["id"], "queued", job_id, kind=kind)
 
     def request_task(
         self, to, kind, request, files=None, reviewers=None, qa=None, max_revisions=0,
@@ -753,14 +761,14 @@ class Store:
                 "INSERT INTO request_policy(task,conversation,scope,assignments,history) VALUES(?,?,?,?,?)",
                 (key, conversation_id, scope, json.dumps(assignments), json.dumps(history, ensure_ascii=False)),
             )
+        if _chat:
+            self.db.execute("INSERT INTO chat_tasks VALUES(?,?,?,?,?)", (key, *_chat))
         task = self.task(key)
         if kind == "implement":
             self.enqueue(task, builder, kind)
         else:
             self.checks(task)
-        if _chat:
-            self.db.execute("INSERT INTO chat_tasks VALUES(?,?,?,?,?)", (key, *_chat))
-        else:
+        if not _chat:
             self.export_request(task)
         return self.get_status(key)
 
@@ -788,7 +796,10 @@ class Store:
                         and lock_key(output) not in images, "Choose a new, unique PNG output path")
                 images.add(lock_key(output))
                 params["files"] = list(dict.fromkeys([*params.get("files", []), output]))
-            self.request_task(**params, _chat=(group_id, label, self.generation, output))
+            approval = params.pop("require_approval", 0)
+            item = self.request_task(**params, _chat=(group_id, label, self.generation, output))
+            if approval:
+                self.hold(self.task(item["id"]), "waiting_approval", "Approve the requested assignment before execution?")
         # Validate the whole batch before exporting or starting any job.
         for row in self.group_rows(group_id):
             self.export_request(self.task(row["task"]))
@@ -796,8 +807,8 @@ class Store:
 
     def group_rows(self, group_id):
         rows = self.rows("""SELECT c.task,c.label FROM chat_tasks c JOIN tasks t ON t.id=c.task
-                            WHERE c.group_id=? AND t.owner=? AND c.generation=? ORDER BY c.rowid""",
-                         group_id, self.agent, self.generation)
+                            WHERE c.group_id=? AND """ + VISIBLE + " ORDER BY c.rowid",
+                         group_id, *self.visible_args())
         require(rows, "Unknown group for this sender and project")
         return rows
 
@@ -806,13 +817,14 @@ class Store:
         items = [dict(fetch(r["task"]), label=r["label"]) for r in self.group_rows(group_id)]
         states = {item["state"] for item in items}
         state = "running" if "running" in states else (items[0]["state"] if len(states) == 1 else "mixed")
-        return {"group_id": group_id, "state": state, "tasks": items, "execution": "cli"}
+        return {"group_id": group_id, "state": state, "tasks": items, "execution": "cli",
+                "attention": [t["label"] for t in items if t["state"] in HELD]}
 
     def cancel_group(self, group_id, label=None):
         rows = [r for r in self.group_rows(group_id) if label is None or label == r["label"]]
         require(rows, "Unknown task label")
         for row in rows:
-            if self.task(row["task"])["state"] == "running":
+            if self.task(row["task"])["state"] in ("running", *HELD):
                 self.cancel_task(row["task"], stop_running=True)
         return self.get_group_status(group_id)
 
@@ -834,7 +846,12 @@ class Store:
         self.db.execute("""UPDATE jobs SET state='blocked', token=NULL, expires=NULL, finished=?,
                            error='CLI result could not be verified. Inspect any partial edits.' WHERE id=?""",
                         (self.now, job_id))
-        self.finish(self.task(job["task"]), "blocked")
+        if self.rows("SELECT 1 FROM work_hold WHERE task=?", job["task"]):
+            self.db.execute("UPDATE jobs SET state='held' WHERE id=?", (job_id,))
+            self.db.execute("DELETE FROM locks WHERE job=?", (job_id,))
+            self.settle_hold(self.task(job["task"]))
+        else:
+            self.finish(self.task(job["task"]), "blocked")
 
     def checks(self, task):
         if not task["checks"]:
@@ -844,10 +861,13 @@ class Store:
 
     def finish(self, task, state):
         key = task["id"]
+        if self.rows("SELECT 1 FROM chat_tasks WHERE task=?", key):
+            self.event(key, "task_" + state)
+            self.db.execute("DELETE FROM work_hold WHERE task=?", (key,))
         self.db.execute("UPDATE tasks SET state=?,updated=? WHERE id=?", (state, self.now, key))
         self.db.execute(
             """UPDATE jobs SET state='cancelled', token=NULL,expires=NULL
-                           WHERE task=? AND state IN ('queued','claimed')""",
+                           WHERE task=? AND state IN ('queued','claimed','held')""",
             (key,),
         )
         self.db.execute("DELETE FROM locks WHERE job IN (SELECT id FROM jobs WHERE task=?)", (key,))
@@ -901,7 +921,7 @@ class Store:
                     job["observed"] = json.loads(seen[0]["observed"])
         return {k: task[k] for k in ("id", "state", "revision", "max_revisions", "snapshot", "owner",
                                      "scope", "conversation_id", "stop_requested") if k in task} | {
-            "jobs": jobs
+            "jobs": jobs, **self.work_state(task)
         }
 
     def get_context(self, task_id):
@@ -910,6 +930,8 @@ class Store:
         if output:
             status.update(output[0])
         task = self.task(task_id)
+        if "group_id" in status:
+            status["work"] = self.work_context(task)
         for job in status["jobs"]:
             result = self.one("SELECT result FROM jobs WHERE id=?", job["id"])["result"]
             if result:
@@ -974,13 +996,19 @@ class Store:
             "UPDATE jobs SET state='claimed',token=?,expires=?,error=NULL WHERE id=?",
             (token, self.now + LEASE, job_id),
         )
+        if managed:
+            self.event(job["task"], "started", job_id, kind=job["kind"])
+        context = self.get_context(task["id"])
+        if managed:
+            work = context["work"]
+            work["notes"] = [n for n in work["notes"] if n["job_id"] in (None, job_id)]
         return {
             "job_id": job_id,
             "kind": job["kind"],
             "token": token,
             "expires": self.now + LEASE,
             **profile,
-            "context": self.get_context(task["id"]),
+            "context": context,
         }
 
     def active(self, job_id, token):
@@ -1007,6 +1035,8 @@ class Store:
         job = self.active(job_id, token)
         task = self.task(job["task"])
         role = job["kind"]
+        if self.hold_result(task, job, status, summary, evidence):
+            return self.get_status(task["id"])
         if not self.continue_job(job_id, token):
             status, summary, evidence, answer = "blocked", "Stopped. Inspect any partial edits.", "", None
         require(
@@ -1040,6 +1070,8 @@ class Store:
         )
         self.db.execute("DELETE FROM locks WHERE job=?", (job_id,))
         self.db.execute("UPDATE tasks SET updated=? WHERE id=?", (self.now, task["id"]))
+        if self.rows("SELECT 1 FROM chat_tasks WHERE task=?", task["id"]):
+            self.event(task["id"], "stage_" + status, job_id, kind=role)
         current = current_snapshot(self.root, task)
         if task["owner"] == GAMEOPS and role == "implement" and current:
             initial = self.one("SELECT input_snapshot FROM request_options WHERE task=?", task["id"])
@@ -1085,12 +1117,16 @@ class Store:
 
     def cancel_task(self, task_id, stop_running=False):
         task = self.task(task_id)
+        if task["owner"] != self.agent:
+            require(self.agent != GAMEOPS, "Only the sender may cancel active work")
+            self.work_task(task_id)
         require(
-            task["owner"] == self.agent and task["state"] == "running",
+            task["state"] in ("running", *HELD),
             "Only the sender may cancel active work",
         )
         active = self.rows("SELECT * FROM jobs WHERE task=? AND state='claimed'", task_id)
         if active and stop_running and "scope" in task:
+            self.db.execute("DELETE FROM work_hold WHERE task=?", (task_id,))
             self.db.execute("UPDATE request_policy SET stopping=1 WHERE task=?", (task_id,))
             return self.get_status(task_id)
         require(not any(can_write({**job, **self.job_profile(job)}) for job in active),
@@ -1146,12 +1182,14 @@ class Store:
 
     def cleanup(self):
         expired = []
-        for row in self.rows("""SELECT id,updated,state FROM tasks WHERE state!='running'
+        for row in self.rows("""SELECT id,updated,state FROM tasks WHERE state NOT IN ('running','paused','waiting_user','waiting_approval')
                               AND NOT EXISTS (SELECT 1 FROM jobs WHERE task=tasks.id AND state='claimed')"""):
             # Keep all results until the last member of a group has finished and aged out.
             if self.rows("""SELECT 1 FROM chat_tasks c JOIN chat_tasks m ON c.group_id=m.group_id
                             JOIN tasks t ON m.task=t.id WHERE c.task=? AND
-                            (t.state='running' OR t.updated+CASE WHEN t.state='done' THEN ? ELSE ? END>?)""",
+                            (t.state IN ('running','paused','waiting_user','waiting_approval') OR
+                             EXISTS(SELECT 1 FROM work_notes n WHERE n.task=t.id AND n.kind='checkpoint')
+                             OR t.updated+CASE WHEN t.state='done' THEN ? ELSE ? END>?)""",
                          row["id"], 7 * DAY, 14 * DAY, self.now):
                 continue
             age = self.now - row["updated"]

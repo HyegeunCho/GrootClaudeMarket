@@ -14,7 +14,7 @@ from store import AGENTS, register
 
 
 @unittest.skipIf(os.name == "nt", "POSIX executable fixtures")
-class AllocationCases(Fixture):
+class OfflineCatalog(Fixture):
     def setUp(self):
         super().setUp()
         register(self.root, automatic=False)
@@ -32,8 +32,13 @@ class AllocationCases(Fixture):
         self.assertFalse((self.plugin / "sidecars").exists())
         self.assertFalse((self.plugin / "scripts/desktop.py").exists())
 
+    def endpoint(self, sender):
+        return Endpoint(self.stack, self.root, os.environ.copy(), self.plugin, sender)
+
+
+class AllocationCases(OfflineCatalog):
     def allocate(self, sender, *targets):
-        client = Endpoint(self.stack, self.root, os.environ.copy(), self.plugin, sender)
+        client = self.endpoint(sender)
         self.assertTrue({"request_group", "wait_for_group", "get_group_results"} <= client.tools)
         self.assertFalse({"check_inbox", "claim_task", "renew_task", "submit_result",
                           "request_revision", "codex_receiver"} & client.tools)

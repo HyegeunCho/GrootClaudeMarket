@@ -121,6 +121,18 @@ else:
     context = json.loads(body.split("\n", 1)[1])
     assert "token" not in context and "token" not in context["current_job"]
     kind = context["current_job"]["kind"]
+    if "work" in context:
+        assert args[args.index("--output-format") + 1] == "stream-json"
+        assert "needs_input" in json.loads(args[args.index("--json-schema") + 1])["properties"]["status"]["enum"]
+        if is_claude:
+            assert "--verbose" in args
+            send(type="system", subtype="init", session_id="never-log")
+            send(type="assistant", message={"content": [
+                {"type": "thinking", "thinking": "never-log"},
+                {"type": "tool_use", "name": "Read", "input": {"file_path": "Game.cs", "secret": "never-log"}}]})
+        else:
+            send(event="init", init={"model": model, "permission_mode": "request-review"})
+            send(event="tool_call", tool_call={"name": "read_file", "args": "never-log"})
     if context.get("project_ref") == "discover":
         assert "read-only GameOps discovery" in body and kind != "implement"
         assert (
@@ -162,6 +174,25 @@ else:
             )
             Path("unlisted.txt").write_text("ignored")
     result = {"status": "done", "summary": model, "evidence": effort}
+    if context["request"] == "interactive":
+        import time
+
+        notes = {entry["kind"]: entry["body"] for entry in context["work"]["notes"]}
+        if "steering" not in notes:
+            time.sleep(8)
+            Path("late.txt").write_text("worker was not stopped")
+        elif "answer" not in notes:
+            assert notes["steering"] == "keep compatibility"
+            result.update(status="needs_input", summary="Which format?", evidence="inspected files")
+        elif "approval" not in notes:
+            assert notes["answer"] == "v2"
+            result.update(status="needs_approval", summary="Apply v2?", evidence="plan ready")
+        else:
+            result.update(summary="v2 complete", evidence="approved")
+    if context["request"] == "follow":
+        assert any(n["body"] == "decided v2" for n in context["work"]["notes"])
+        assert any(h["summary"] == "v2 complete" for h in context["history"])
+        result.update(summary="continued")
     if context["request"].startswith("sum:"):
         key = context["request"].split(":")[1]
         values = json.loads(Path("work.json").read_text())[key]
@@ -174,5 +205,6 @@ else:
         actual = "claude-opus-5" if "mismatch" in binary.name else "claude-" + model + "-5"
         send(subtype="success", is_error=False, modelUsage={actual: {}}, structured_output=result)
     else:
-        send(event="init", init={"model": model, "permission_mode": "request-review"})
+        if "work" not in context:
+            send(event="init", init={"model": model, "permission_mode": "request-review"})
         send(event="result", result={"status": "SUCCESS", "structured_output": result})

@@ -56,6 +56,7 @@ for line in sys.stdin:
     elif method == "thread/start":
         assert params["modelProvider"] == "openai" and params["approvalPolicy"] == "never"
         writer = (os.environ.get("FAKE_JOB") == "implement" or
+                  "Agent Bridge's implement worker." in params["developerInstructions"] or
                   "Run the requested tests." in params["developerInstructions"])
         assert params["ephemeral"] is True
         assert params["sandbox"] == ("workspace-write" if writer else "read-only")
@@ -83,6 +84,10 @@ for line in sys.stdin:
     elif method == "turn/start":
         assert params["threadId"] == "t"
         data = json.loads(params["input"][0]["text"])
+        if "work" in data:
+            assert "needs_input" in params["outputSchema"]["properties"]["status"]["enum"]
+            send(method="item/started", params={"threadId": "t", "turnId": "turn",
+                                                "item": {"type": "commandExecution", "command": "never-log"}})
         if "message" in data:
             assert "Agent Bridge" in data["message"] and not writer
         elif data.get("owner") == "gameops":
