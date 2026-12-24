@@ -184,9 +184,9 @@ class Projects(unittest.TestCase):
         packaged = Path(self.cli("local-market", str(self.a.parent / "market"))["plugin"])
         for host in ("claude", "antigravity", "codex"):
             manifest = json.loads((packaged / f".{host}-plugin/plugin.json").read_text())
-            self.assertEqual(manifest["version"], "2.1.1")
+            self.assertEqual(manifest["version"], "2.2.0")
         info = response("claude", {"jsonrpc": "2.0", "id": 1, "method": "initialize"})["result"]
-        self.assertEqual(info["serverInfo"]["version"], "2.1.1")
+        self.assertEqual(info["serverInfo"]["version"], "2.2.0")
 
     @unittest.skipUnless(os.name == "posix", "POSIX Code hook")
     def test_running_waiter_exits_quietly_on_unregister(self):

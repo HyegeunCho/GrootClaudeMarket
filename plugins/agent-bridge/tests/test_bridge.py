@@ -315,7 +315,7 @@ class Project(unittest.TestCase):
         ]
         data = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in messages)
         proc = subprocess.run(
-            BRIDGE + ["mcp", "codex"], input=data, text=True, capture_output=True, check=True, timeout=10
+            BRIDGE + ["mcp", "codex", "--legacy"], input=data, text=True, capture_output=True, check=True, timeout=10
         )
         output = list(map(json.loads, proc.stdout.splitlines()))
         self.assertEqual([m["id"] for m in output], [0, 1, 2, 3])

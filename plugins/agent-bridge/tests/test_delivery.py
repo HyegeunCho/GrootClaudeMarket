@@ -18,7 +18,7 @@ def invoke(cwd, env, *args):
 
 
 class Endpoint:
-    def __init__(self, stack, root, env, plugin, agent):
+    def __init__(self, stack, root, env, plugin, agent, *, legacy=False):
         self.root = root
         config = {
             "claude": ".claude-plugin/plugin.json",
@@ -31,7 +31,7 @@ class Endpoint:
         base = plugin / entry["cwd"] if entry.get("cwd") else root
         self.proc = stack.enter_context(
             subprocess.Popen(
-                [entry["command"], *entry["args"]],
+                [entry["command"], *entry["args"], *(["--legacy"] if legacy else [])],
                 cwd=base,
                 env=env,
                 stdin=subprocess.PIPE,
@@ -75,9 +75,9 @@ class PluginDelivery(unittest.TestCase):
                 json.loads(invoke(root, env, *cli, "local-market", str(tmp / "local market")))["plugin"]
             )
             invoke(root, env, *cli, "init", "--auto")
-            codex = Endpoint(stack, root, env, plugin, "codex")
-            claude = Endpoint(stack, root, env, plugin, "claude")
-            agy = Endpoint(stack, root, env, plugin, "antigravity")
+            codex = Endpoint(stack, root, env, plugin, "codex", legacy=True)
+            claude = Endpoint(stack, root, env, plugin, "claude", legacy=True)
+            agy = Endpoint(stack, root, env, plugin, "antigravity", legacy=True)
             # The real Sidecar binary is only available inside the desktop app.
             (tmp / "agentapi").write_text(
                 "#!/usr/bin/env python3\nimport sys, os, pathlib\n"

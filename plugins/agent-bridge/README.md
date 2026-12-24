@@ -1,8 +1,35 @@
 # Agent Bridge
 
-**2.1.1**은 Claude `/usage`와 Antigravity `/credits` 조회를 추가했습니다. 구독 로그인과 API를 모두 지원합니다. [`agent-bridge status`](#계정과-사용량-조회)로 각 명령의 로그인 방식, 남은 한도, 크레딧과 자동충전 상태를 확인하세요. **한도 소진 후에는 서비스에 설정된 초과 사용 정책이 적용됩니다.** API 요금이나 크레딧 사용이 발생할 수 있습니다.
+**2.2.0**에서는 Claude Desktop의 로컬 Code 탭, ChatGPT 데스크톱의 Codex 모드, Antigravity 앱과 각 대화형 CLI에서 같은 플러그인으로 업무를 분배합니다. 요청한 채팅이 조율과 종합을 맡고, 위임한 업무만 비대화형 CLI에서 실행합니다. GameOps, 대상 앱의 전용 대화, Sidecar, 별도 `watch-cli`가 필요 없습니다.
 
-같은 대화에서 [요청마다 권한·모델·추론 강도](#모델과-추론-강도-지정)를 바꿀 수 있습니다. 데스크톱과 [CLI](#에이전트별-cli-모드) 모두 실제 프로젝트 폴더에서 작업합니다. 기존 데스크톱 모드에서는 문구 한 줄로 세 앱의 플러그인 설치, 폴더 등록, 자동 수신 준비와 Claude 연결을 끝냅니다. 한 컴퓨터에서 여러 프로젝트의 요청과 결과를 동시에 처리하며 프로젝트마다 별도 수신함, 작업 이력, 쓰기 정책과 전용 대화를 사용합니다. Codex는 App Server, Claude는 Desktop의 로컬 Code 세션, Antigravity는 App의 Sidecar를 사용합니다. GameOps나 별도 API 키가 필요 없습니다. macOS와 Windows에서 Python 3.9 이상 표준 라이브러리로 동작합니다.
+## 현재 채팅에서 업무 나누기
+
+> 제미나이에게 A를 분석시키고 Claude에게 B를 검토시켜 줘. 여기서는 C를 준비하고 세 결과를 합쳐 줘.
+
+A와 B는 각각 Antigravity와 Claude의 CLI로 실행합니다. C는 현재 채팅에서 수행합니다. “Gemini에 A, Claude에 B, Codex에 C”라고 지시하면 현재 채팅이 Codex여도 C를 별도 Codex CLI에서 실행합니다. 다른 앱의 전체 대화 기록을 가져오지 않습니다.
+
+- 사용할 앱에 이 플러그인을 설치하고 Python 3.9 이상, 각 수신 CLI와 로그인을 준비합니다. 등록하지 않은 폴더는 플러그인 경로의 `python3 -I -B scripts/bridge.py init --project "$PROJECT"`로 한 번 등록합니다. 쓰기를 막으려면 `--read-only`를 추가합니다. 사용자별 실행 명령은 `cli-config`와 [CLI 설정](#에이전트별-cli-모드)을 참고하세요.
+- 터미널 클라이언트에 MCP를 직접 연결하는 경우 실행 인자는 `python3 -I -B /절대경로/scripts/bridge.py mcp claude`입니다. 발신 앱에 맞춰 마지막 값을 `codex`, `claude`, `antigravity` 중 하나로 설정하고 같은 버전의 [스킬](skills/agent-bridge/SKILL.md)을 사용합니다.
+- 명시적인 위임은 자동 수신이 꺼져 있는 등록 프로젝트에서도 해당 명령과 계정으로 실행되며 요금이나 크레딧이 발생할 수 있습니다. 설정된 기본 모델과 추론 강도를 재사용하고 이번 요청에 지정한 항목만 덮어씁니다. 계정 정보는 `agent-bridge status`로 확인합니다.
+- MCP의 `request_group`은 다음과 같이 호출할 수 있습니다.
+
+```json
+{
+  "project": "/absolute/path/to/project",
+  "tasks": [
+    {"label": "A", "to": "antigravity", "kind": "analysis", "request": "데이터 흐름 분석"},
+    {"label": "B", "to": "claude", "kind": "review", "request": "오류 처리 검토", "effort": "high"}
+  ]
+}
+```
+
+`group_id`로 `wait_for_group`을 최대 20초씩 반복합니다. 진행 조회는 `get_group_status`, 부분 결과와 근거는 `get_group_results`, 중단은 `cancel_group`을 씁니다. 중단은 선택적으로 `label`을 받습니다. 읽기 작업은 병렬 실행할 수 있습니다. 프로젝트 전체 수정과 테스트는 Bridge가 잠금을 잡아 순차 실행합니다. 현재 채팅에서 직접 작업할 때는 이 잠금에 참여하지 않으므로 동시 편집을 피하세요. 결과는 발신 앱과 등록 프로젝트, 그룹 ID로 조회합니다. 채팅을 닫으면 자동으로 메시지를 보내지 않습니다. 새 채팅에서 같은 ID로 결과를 확인할 수 있습니다.
+
+네이티브 이미지가 필요하면 업무에 `"kind":"implement", "png_output":"art/result.png"`를 지정합니다. 새 프로젝트 상대 경로만 사용합니다. PNG 서명과 헤더, 청크 길이·CRC, 이미지 데이터와 종료 청크를 확인합니다. JPEG가 생성되면 로컬 변환 사실을 보고합니다. 도구가 없거나 실제 파일이 없을 때에는 실패로 표시합니다.
+
+### 기존 수신 방식과의 호환
+
+일반 MCP의 `request_task` 한 건도 같은 CLI 경로로 처리합니다. 이전 데스크톱 수신함 전용 클라이언트는 `mcp <agent> --legacy`를 사용합니다. 아래의 전용 채팅, 자동 수신, 수신 모드 선택과 `watch-cli` 설명은 기존 수신함과 별도 GameOps 연동에 적용됩니다. 이 설정은 채팅 그룹의 실행 방식을 바꾸지 않습니다. 기존 프로젝트와 계정 설정은 유지합니다.
 
 **2.0 이상으로 업데이트하면 새 일반 요청은 프로젝트 전체를 탐색합니다.** 기존 프로그램이 `files`로 열람·편집 범위를 제한했다면 새 업무를 보내기 전에 `scope: "files"`를 함께 전달하도록 변경하세요. 이미 접수한 업무와 GameOps의 입력 계약은 유지합니다. 모든 발신기와 수신기, Sidecar를 함께 업데이트하고 다시 시작하세요.
 

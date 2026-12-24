@@ -39,6 +39,7 @@ FILES = (
     "scripts/doctor.py",
     "scripts/installer.py",
     "scripts/protocol.py",
+    "scripts/chat.py",
     "scripts/receivers.py",
     "scripts/store.py",
     "sidecars/inbox/sidecar.json",

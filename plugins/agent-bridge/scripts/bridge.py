@@ -136,6 +136,8 @@ def main():
         sub.add_argument("--project", default=None if name == "mcp" else ".")
         if name in ("watch", "mcp", "call", "reset-chat"):
             sub.add_argument("agent", choices=(*AGENTS, GAMEOPS) if name == "call" else AGENTS)
+        if name == "mcp":
+            sub.add_argument("--legacy", action="store_true", help="Use the old receiver queue for older clients")
         if name == "call":
             sub.add_argument("tool")
             sub.add_argument("arguments", nargs="?", default="{}", help="JSON object (use - for stdin)")
@@ -223,7 +225,7 @@ def execute(args):
     if args.command == "watch-cli":
         return subscription.watch(root, args.agent, args.once)
     if args.command == "mcp":
-        return serve(args.agent, root)
+        return serve(args.agent, root, legacy=args.legacy)
     if args.command == "init":
         require(not args.desktop or os.name in ("posix", "nt"), "Unsupported desktop platform")
         require(not args.manual or not (args.auto or args.desktop), "Choose --manual or an automatic mode")

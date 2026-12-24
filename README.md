@@ -27,6 +27,8 @@ $multi-agent:auto --plan 변경한 보상 로직을 여러 관점에서 검토�
 
 ### agent-bridge
 
+2.2.0부터 Claude Code, Codex, Antigravity의 데스크톱 앱이나 대화형 CLI에서 [현재 채팅으로 업무를 나누고 결과를 취합](plugins/agent-bridge/README.md#현재-채팅에서-업무-나누기)할 수 있습니다. 위임한 업무는 등록된 프로젝트에서 각 비대화형 CLI로 실행됩니다. 별도 수신 앱이나 GameOps가 필요 없습니다.
+
 플러그인을 설치하고 앱을 다시 연 다음, 사용할 폴더의 Claude Code 대화에 아래 한 줄을 보냅니다. 세 앱의 플러그인 설치, 폴더 등록, 자동 수신 준비와 Claude 연결을 한 번에 진행하고 직접 할 일이 남으면 알려 줍니다.
 
 ```text

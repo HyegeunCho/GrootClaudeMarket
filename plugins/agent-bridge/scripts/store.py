@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import time
 import unicodedata
+import zlib
 from pathlib import Path
 
 AGENTS = ("codex", "claude", "antigravity")
@@ -56,6 +57,15 @@ TARGETS = """CREATE TABLE IF NOT EXISTS app_target(
  job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, session TEXT, model TEXT NOT NULL)"""
 JOB_AUTH = """CREATE TABLE IF NOT EXISTS job_auth(
  job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, command TEXT, auth TEXT, checked INTEGER)"""
+CHAT_TASKS = """CREATE TABLE IF NOT EXISTS chat_tasks(
+ task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+ group_id TEXT NOT NULL, label TEXT NOT NULL, generation TEXT NOT NULL, png_output TEXT,
+ UNIQUE(group_id, label))"""
+# Even older receivers must never steal work from a sender-managed group.
+CHAT_GUARD = """CREATE TRIGGER IF NOT EXISTS protect_chat_claim
+ BEFORE UPDATE OF state ON jobs WHEN NEW.state='claimed' AND OLD.state!='chat_claiming'
+ AND NEW.kind!='report' AND EXISTS(SELECT 1 FROM chat_tasks WHERE task=NEW.task)
+ BEGIN SELECT RAISE(ABORT, 'Chat CLI receiver required'); END"""
 POLICY_GUARD = """CREATE TRIGGER IF NOT EXISTS protect_policy_claim
  BEFORE UPDATE OF state ON jobs WHEN NEW.state='claimed' AND OLD.state='queued'
  AND EXISTS(SELECT 1 FROM request_policy WHERE task=NEW.task)
@@ -163,7 +173,7 @@ def projects(fixed=None):
 
 def upgrade(con):
     for schema in (CHATS, REGISTRATION, LISTENER, OPTIONS, CLI_MODES, CLI_GUARD,
-                   DESKTOP_DEFAULTS, POLICIES, OBSERVATIONS, BASELINES, TARGETS, JOB_AUTH, POLICY_GUARD):
+                   DESKTOP_DEFAULTS, POLICIES, OBSERVATIONS, BASELINES, TARGETS, JOB_AUTH, POLICY_GUARD, CHAT_TASKS, CHAT_GUARD):
         con.execute(schema)
     # 1.0 and 1.1 databases represented active registrations.
     con.execute("INSERT OR IGNORE INTO registration(id,active,generation) VALUES(1,1,?)", (ident(),))
@@ -331,12 +341,37 @@ def check_json_object(value):
 
 
 def check_png(path, limit):
-    require(path.is_file() and not path.is_symlink(), "Expected a GameOps PNG file")
+    require(path.is_file() and not path.is_symlink(), "Expected a PNG file")
     stat = path.stat()
     require(stat.st_nlink == 1 and len(PNG_SIGNATURE) < stat.st_size <= limit,
-            "Linked or invalid GameOps PNG size")
+            "Linked or invalid PNG size")
     with path.open("rb") as stream:
-        require(stream.read(len(PNG_SIGNATURE)) == PNG_SIGNATURE, "Invalid GameOps PNG signature")
+        require(stream.read(len(PNG_SIGNATURE)) == PNG_SIGNATURE, "Invalid PNG signature")
+
+
+def verify_png(path):
+    """Check the delivered bytes, not the filename, CLI status, or a model's claim."""
+    check_png(path, ART_LIMIT)
+    image = path.read_bytes()
+    offset, data = len(PNG_SIGNATURE), False
+    while offset + 12 <= len(image):
+        length = int.from_bytes(image[offset:offset + 4], "big")
+        tag = image[offset + 4:offset + 8]
+        end = offset + length + 8
+        require(end + 4 <= len(image) and zlib.crc32(image[offset + 4:end]) ==
+                int.from_bytes(image[end:end + 4], "big"), "Invalid PNG chunk")
+        if offset == len(PNG_SIGNATURE):
+            require(tag == b"IHDR" and length == 13, "Invalid PNG header")
+            width = int.from_bytes(image[offset + 8:offset + 12], "big")
+            height = int.from_bytes(image[offset + 12:offset + 16], "big")
+            require(width and height, "Empty PNG")
+        if tag == b"IDAT" and length:
+            data = True
+        offset = end + 4
+        if tag == b"IEND":
+            require(data and length == 0 and offset == len(image), "Invalid PNG end")
+            return {"width": width, "height": height, "bytes": len(image)}
+    raise ValueError("Incomplete PNG")
 
 
 def gameops_input(root, client_id, kind, files):
@@ -394,7 +429,7 @@ def normalize_profile(agent, profile, desktop=False):
     return profile
 
 
-def assignments_for(pairs, primary, modes, desktop, common, profiles, stages, model, effort, permission):
+def assignments_for(pairs, primary, modes, desktop, common, profiles, stages, model, effort, permission, chat=False):
     """Resolve every field once per (role, receiver), including future revision jobs."""
     require(isinstance(profiles, dict) and profiles.keys() <= {a for a, _ in pairs},
             "Profile for an unassigned agent")
@@ -418,7 +453,7 @@ def assignments_for(pairs, primary, modes, desktop, common, profiles, stages, mo
         if not native:
             if agent == "claude":
                 options.setdefault("model", "sonnet")
-            if agent == "antigravity":
+            if agent == "antigravity" and not chat:
                 require("model" in options, "Configure or request a Gemini model from agy models")
             options["mode"] = "cli"
         selected.setdefault(role, {})[agent] = dict(options, permission=access)
@@ -917,6 +952,7 @@ class Store:
         self, to, kind, request, files=None, reviewers=None, qa=None, max_revisions=0, notify=None,
         client_id=None, model=None, effort=None, profiles=None, project_ref=None,
         scope=None, permission=None, conversation_id=None, common=None, stages=None,
+        _chat=None,
     ):
         require(to in AGENTS and kind in KINDS, "Unknown agent or task kind")
         if project_ref is not None:
@@ -988,8 +1024,13 @@ class Store:
             pairs = set(checks)
             if kind == "implement" or max_revisions:
                 pairs.add((builder, "implement"))
-            assignments = assignments_for(pairs, (to, kind), self.cli_modes(), self.desktop_defaults(),
-                                          common or {}, profiles or {}, stages or {}, model, effort, permission)
+            modes, desktop = self.cli_modes(), self.desktop_defaults()
+            if _chat:
+                # Reuse the configured defaults without switching the project's legacy receivers.
+                modes = {a: modes.get(a, desktop.get(a, {})) for a in AGENTS}
+            assignments = assignments_for(pairs, (to, kind), modes, desktop,
+                                          common or {}, profiles or {}, stages or {}, model, effort, permission,
+                                          chat=bool(_chat))
             if any(p["permission"] == "test" for group in assignments.values() for p in group.values()):
                 require(scope == "project" and self.config["writable"],
                         "Tests that produce artifacts require a writable project")
@@ -1033,8 +1074,83 @@ class Store:
             self.enqueue(task, builder, kind)
         else:
             self.checks(task)
-        self.export(key, "request.md", f"# {key}\n\n{request}\n\n" + "\n".join("- " + f for f in files))
+        if _chat:
+            self.db.execute("INSERT INTO chat_tasks VALUES(?,?,?,?,?)", (key, *_chat))
+        else:
+            self.export_request(task)
         return self.get_status(key)
+
+    def export_request(self, task):
+        key = task["id"]
+        self.export(key, "request.md", f"# {key}\n\n{task['request']}\n\n" +
+                    "\n".join("- " + f for f in task["files"]))
+
+    def request_group(self, tasks):
+        require(self.agent in AGENTS and 1 <= len(tasks) <= 3, "Choose one to three tasks")
+        group_id = ident()
+        labels = [t["label"] for t in tasks]
+        require(all(label.strip() for label in labels), "Empty task label")
+        require(len(labels) == len(set(labels)), "Duplicate task label")
+        images = set()
+        for item in tasks:
+            params = dict(item)
+            label = params.pop("label")
+            output = params.pop("png_output", None)
+            if output is not None:
+                require(params["kind"] == "implement" and params.get("scope", "project") == "project",
+                        "PNG delivery requires a project implementation")
+                paths(self.root, [output])
+                require(output.lower().endswith(".png") and not (self.root / output).exists()
+                        and lock_key(output) not in images, "Choose a new, unique PNG output path")
+                images.add(lock_key(output))
+                params["files"] = list(dict.fromkeys([*params.get("files", []), output]))
+            self.request_task(**params, _chat=(group_id, label, self.generation, output))
+        # Validate the whole batch before exporting or starting any job.
+        for row in self.group_rows(group_id):
+            self.export_request(self.task(row["task"]))
+        return self.get_group_status(group_id)
+
+    def group_rows(self, group_id):
+        rows = self.rows("""SELECT c.task,c.label FROM chat_tasks c JOIN tasks t ON t.id=c.task
+                            WHERE c.group_id=? AND t.owner=? AND c.generation=? ORDER BY c.rowid""",
+                         group_id, self.agent, self.generation)
+        require(rows, "Unknown group for this sender and project")
+        return rows
+
+    def get_group_status(self, group_id, results=False):
+        fetch = self.get_context if results else self.get_status
+        items = [dict(fetch(r["task"]), label=r["label"]) for r in self.group_rows(group_id)]
+        states = {item["state"] for item in items}
+        state = "running" if "running" in states else (items[0]["state"] if len(states) == 1 else "mixed")
+        return {"group_id": group_id, "state": state, "tasks": items, "execution": "cli"}
+
+    def cancel_group(self, group_id, label=None):
+        rows = [r for r in self.group_rows(group_id) if label is None or label == r["label"]]
+        require(rows, "Unknown task label")
+        for row in rows:
+            if self.task(row["task"])["state"] == "running":
+                self.cancel_task(row["task"], stop_running=True)
+        return self.get_group_status(group_id)
+
+    def claim_chat(self, group_id, owner):
+        # Selection and claim are atomic across simultaneous MCP connections.
+        for job in self.rows("""SELECT j.* FROM jobs j JOIN chat_tasks c ON c.task=j.task
+                                JOIN tasks t ON t.id=j.task
+                                WHERE c.group_id=? AND c.generation=? AND t.owner=? AND t.state='running'
+                                AND j.agent=? AND j.state='queued' AND j.kind!='report'
+                                ORDER BY j.rowid""", group_id, self.generation, owner, self.agent):
+            if self.available(self.task(job["task"]), job):
+                return self.claim_task(job["id"], cli=True, chat=True)
+        return None
+
+    def fail_chat(self, job_id, token):
+        """A bad result or missing export directory must not strand an active write lease."""
+        job = self.active(job_id, token)
+        self.one("SELECT task FROM chat_tasks WHERE task=?", job["task"])
+        self.db.execute("""UPDATE jobs SET state='blocked', token=NULL, expires=NULL, finished=?,
+                           error='CLI result could not be verified. Inspect any partial edits.' WHERE id=?""",
+                        (self.now, job_id))
+        self.finish(self.task(job["task"]), "blocked")
 
     def checks(self, task):
         if not task["checks"]:
@@ -1052,7 +1168,11 @@ class Store:
         )
         self.db.execute("DELETE FROM locks WHERE job IN (SELECT id FROM jobs WHERE task=?)", (key,))
         if state != "cancelled" and task["owner"] != GAMEOPS:
-            for recipient in dict.fromkeys([task["owner"], *task["notify"]]):
+            # The original chat reads its own results via MCP. Do not wake a second chat.
+            recipients = [task["owner"], *task["notify"]]
+            if self.rows("SELECT 1 FROM chat_tasks WHERE task=?", key):
+                recipients = [a for a in task["notify"] if a != task["owner"]]
+            for recipient in dict.fromkeys(recipients):
                 self.enqueue(task, recipient, "report")
 
     def revise(self, task):
@@ -1109,12 +1229,20 @@ class Store:
 
     def get_context(self, task_id):
         status = self.get_status(task_id)
+        output = self.rows("SELECT png_output FROM chat_tasks WHERE task=? AND png_output IS NOT NULL", task_id)
+        if output:
+            status.update(output[0])
         task = self.task(task_id)
         for job in status["jobs"]:
             result = self.one("SELECT result FROM jobs WHERE id=?", job["id"])["result"]
             if result:
                 job["result"] = json.loads(result)
-        matches = task["snapshot"] == current_snapshot(self.root, task)
+        try:
+            matches = task["snapshot"] == current_snapshot(self.root, task)
+        except (OSError, ValueError):
+            if not self.rows("SELECT 1 FROM chat_tasks WHERE task=?", task_id):
+                raise
+            matches = False
         if task.get("scope") == "project":
             status["snapshot_scope"] = "listed_hints_only" if task["files"] else "none"
             if not task["files"]:
@@ -1138,6 +1266,7 @@ class Store:
             "jobs": self.rows(
                 """SELECT id,task,kind,revision,state,expires,attempts,error
                 FROM jobs WHERE agent=? AND state IN ('queued','claimed') AND (? IS NULL OR task=?)
+                AND (kind='report' OR task NOT IN (SELECT task FROM chat_tasks))
                 ORDER BY rowid LIMIT 50""",
                 self.agent,
                 task_id,
@@ -1161,13 +1290,15 @@ class Store:
             for p in task["files"]
         )
 
-    def claim_task(self, job_id, native_codex=False, cli=False):
+    def claim_task(self, job_id, native_codex=False, cli=False, chat=False):
         job = self.one("SELECT * FROM jobs WHERE id=? AND agent=? AND state='queued'", job_id, self.agent)
         task = self.task(job["task"])
         profile = self.job_profile(job)
-        require(cli == (self.agent in self.cli_modes()), "Wrong receiver mode for this job")
+        managed = job["kind"] != "report" and bool(self.rows("SELECT 1 FROM chat_tasks WHERE task=?", job["task"]))
+        require(managed == chat, "Chat jobs require the initiating MCP dispatcher")
+        require(cli == (chat or self.agent in self.cli_modes()), "Wrong receiver mode for this job")
         require(job["kind"] == "report" or cli == (profile.get("mode") == "cli"), "Receiver mode changed")
-        if cli:
+        if cli and not chat:
             require(self.config["automatic"], "Automatic delivery disabled")
         if not cli and ("model" in profile or "effort" in profile
                         or self.rows("SELECT 1 FROM app_target WHERE job=?", job_id)):
@@ -1189,7 +1320,7 @@ class Store:
                 [(key, job_id, can_write({**job, **profile})) for key in keys],
             )
         if cli or "scope" in task:
-            self.db.execute("UPDATE jobs SET state='policy_claiming' WHERE id=?", (job_id,))
+            self.db.execute("UPDATE jobs SET state=? WHERE id=?", ("chat_claiming" if chat else "policy_claiming", job_id))
         token = secrets.token_hex(16)
         self.db.execute(
             "UPDATE jobs SET state='claimed',token=?,expires=?,error=NULL WHERE id=?",
@@ -1355,6 +1486,7 @@ class Store:
             return None
         for job in self.rows(
             """SELECT * FROM jobs WHERE state='queued' AND agent=?
+                                AND (kind='report' OR task NOT IN (SELECT task FROM chat_tasks))
                                 AND notify_after<=? AND attempts<? ORDER BY rowid""",
             self.agent,
             self.now,
@@ -1414,6 +1546,12 @@ class Store:
         expired = []
         for row in self.rows("""SELECT id,updated,state FROM tasks WHERE state!='running'
                               AND NOT EXISTS (SELECT 1 FROM jobs WHERE task=tasks.id AND state='claimed')"""):
+            # Keep all results until the last member of a group has finished and aged out.
+            if self.rows("""SELECT 1 FROM chat_tasks c JOIN chat_tasks m ON c.group_id=m.group_id
+                            JOIN tasks t ON m.task=t.id WHERE c.task=? AND
+                            (t.state='running' OR t.updated+CASE WHEN t.state='done' THEN ? ELSE ? END>?)""",
+                         row["id"], 7 * DAY, 14 * DAY, self.now):
+                continue
             age = self.now - row["updated"]
             folder = self.artifact_dir(row["id"])
             if age >= 3 * DAY:

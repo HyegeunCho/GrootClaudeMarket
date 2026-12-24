@@ -1,7 +1,7 @@
 {
   "name": "agent-bridge",
-  "version": "2.1.1",
-  "description": "Codex, Claude Code, Antigravity가 프로젝트별로 구현·검토·QA 요청을 자동 수신합니다. 사용할 폴더의 Claude Code 대화에서 agent-bridge setup을 보내면 세 앱의 설치, 폴더 등록과 연결을 한 번에 진행하고 agent-bridge doctor로 상태를 확인합니다. 쓰기는 기본 허용이며 읽기 전용은 setup --read-only를 사용하세요. 데스크톱과 CLI에서 요청별 권한·모델·추론 강도 및 GameOps 연동을 지원합니다. 구독과 API를 모두 사용하며 agent-bridge status로 계정과 제공되는 한도·크레딧 정보를 확인합니다.",
+  "version": "2.2.0",
+  "description": "Claude Code, Codex, Antigravity의 데스크톱 또는 대화형 CLI에서 업무를 나눠 비대화형 CLI로 실행하고 현재 채팅에서 결과와 근거를 취합합니다. 프로젝트별 설정, 요청별 권한·모델·추론 강도, 계정 사용량 조회와 GameOps 연동을 지원합니다.",
   "skills": "./skills/",
   "mcpServers": "./codex.mcp.json"
 }

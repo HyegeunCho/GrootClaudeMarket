@@ -27,6 +27,7 @@ from store import (
     normalize_profile,
     paths,
     projects_dir,
+    verify_png,
     require,
 )
 
@@ -469,8 +470,7 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None):
     args = [
         "--no-server",
         *(["--sandbox"] if direct else ["--disable-slash-commands"]),
-        "--model",
-        profile["model"],
+        *(["--model", profile["model"]] if profile.get("model") else []),
         *(["--effort", profile["effort"]] if profile.get("effort") else []),
         "--settings",
         json.dumps(settings),
@@ -491,14 +491,16 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None):
     start = events[0]["init"]
     require(
         start["permission_mode"] == "request-review"
-        and start["model"] in (profile["model"], profile["model"] + "-" + profile.get("effort", "")),
+        and (not profile.get("model") or start.get("model") in (
+            profile["model"], profile["model"] + "-" + profile.get("effort", "")
+        )),
         "Antigravity did not confirm the requested model or permissions",
     )
     result = events[-1]["result"]
     require(result.get("status") == "SUCCESS" and not result.get("error"), "Antigravity did not finish")
-    if observed is not None:
-        observed["model"] = profile["model"]
-        if start["model"] != profile["model"]:
+    if observed is not None and start.get("model"):
+        observed["model"] = profile.get("model") or start["model"]
+        if profile.get("effort") and start["model"] == profile.get("model", "") + "-" + profile["effort"]:
             observed["effort"] = profile["effort"]
     return result["structured_output"]
 
@@ -591,6 +593,14 @@ def execute(store, claim, profile):
             **profile,
         },
     }
+    if context.get("png_output") and claim["kind"] == "implement":
+        context["image_delivery"] = (
+            "Use native image generation for png_output. Save exactly one PNG in the project at "
+            "the supplied relative path. You may copy the generated artifact or convert your own "
+            "generated JPEG to PNG with a local image encoder such as sips. Report the original "
+            "format and conversion in evidence. Do not use external APIs, draw via code or use "
+            "placeholders. If unavailable, return blocked."
+        )
     direct = context.get("scope") == "project"
     discovery = context.get("project_ref") == "discover"
     agent = store.agent
@@ -619,7 +629,7 @@ def execute(store, claim, profile):
             )
         else:
             auth = agy_auth(binary, tmp)
-            if auth["auth"] != "api":
+            if auth["auth"] != "api" and profile.get("model"):
                 profile = gemini_plan(binary, tmp, profile)
     store.run("record_auth", job_id=claim["job_id"], auth=auth, command=Path(binary).name)
     require(check(), "Job stopped or write permission revoked")
@@ -660,21 +670,34 @@ def dispatch_cli(store):
             )
             store.run("submit_result", **receipt, status="done", summary="Report available via status")
             return True
-        profile = {k: entry[k] for k in ("model", "effort") if k in entry}
-        try:
-            result = execute(store, claim, profile)
-            store.run("submit_result", **receipt, **result)
-        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError) as exc:
-            reason = str(exc)[:240] if type(exc) is ValueError else "CLI response or execution error"
-            store.run(
-                "submit_result",
-                **receipt,
-                status="blocked",
-                summary="CLI stopped. Inspect any partial edits.",
-                evidence=reason,
-            )
-            print(f"{store.agent} {job_id}: {reason}", file=sys.stderr, flush=True)
-        return True
+        return run_claim(store, claim)
+
+
+def run_claim(store, claim):
+    """Execute a claimed job without writing anything to the MCP stdout channel."""
+    job_id = claim["job_id"]
+    receipt = {"job_id": job_id, "token": claim["token"]}
+    profile = {k: claim[k] for k in ("model", "effort") if k in claim}
+    try:
+        result = execute(store, claim, profile)
+        output = claim["context"].get("png_output")
+        if output and claim["kind"] == "implement" and result.get("status") == "done":
+            paths(store.root, [output])
+            png = verify_png(store.root / output)
+            note = f"PNG {output} ({png['width']}x{png['height']}, {png['bytes']} bytes)"
+            result["evidence"] = (note + "\n" + result.get("evidence", ""))[:4000]
+        store.run("submit_result", **receipt, **result)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, RuntimeError, subprocess.SubprocessError) as exc:
+        reason = str(exc)[:240] if type(exc) is ValueError else "CLI response or execution error"
+        store.run(
+            "submit_result",
+            **receipt,
+            status="blocked",
+            summary="CLI stopped. Inspect any partial edits.",
+            evidence=reason,
+        )
+        print(f"{store.agent} {job_id}: {reason}", file=sys.stderr, flush=True)
+    return True
 
 
 def watch(root, agent, once):
