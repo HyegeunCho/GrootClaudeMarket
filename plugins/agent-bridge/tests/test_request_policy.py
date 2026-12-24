@@ -4,13 +4,10 @@ import json
 import os
 import sys
 import unittest
-import uuid
 from unittest.mock import patch
 
 import test_subscription as fixture
-from desktop import claude_hook, hook, welcome
 from protocol import call
-from receivers import claude_notice, dispatch
 from store import register
 import subscription as cli
 
@@ -40,7 +37,7 @@ class Policies(fixture.Fixture):
             {"profiles": {"antigravity": {"effort": "high"}}},
             {"common": {"mode": "cli"}},
             {"conversation_id": "b" * 24},
-            {"model": "claude-opus-4-6"},
+            {"model": "bogus"},
         ):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 self.request(**options)
@@ -72,11 +69,11 @@ class Policies(fixture.Fixture):
             ctx = self.codex.run("get_context", task_id=follow["id"])
             self.assertEqual(len(ctx.get("history", [])), count)
             self.assertNotIn("Do not include", json.dumps(ctx))
-            self.assertNotIn("model", ctx["jobs"][0])
+            self.assertEqual(ctx["jobs"][0]["model"], "sonnet")
             self.assertNotIn("effort", ctx["jobs"][0])
 
     def test_stage_overrides_and_revision_pinning(self):
-        self.claude.run("set_mode", mode="cli", model="sonnet", effort="medium")
+        self.claude.run("set_defaults", model="sonnet", effort="medium")
         task = self.request(
             kind="implement",
             reviewers=["claude"],
@@ -89,8 +86,8 @@ class Policies(fixture.Fixture):
                 "qa": {"claude": {"permission": "test", "effort": "medium"}},
             },
         )
-        self.claude.run("set_mode", mode="cli", model="haiku", effort="low")
-        writer = self.claude.run("claim_task", job_id=task["jobs"][0]["id"], cli=True)
+        self.claude.run("set_defaults", model="haiku", effort="low")
+        writer = self.claude.run("claim_task", job_id=task["jobs"][0]["id"])
         self.assertEqual(
             (writer["permission"], writer["model"], writer["effort"]), ("edit", "sonnet", "high")
         )
@@ -99,9 +96,9 @@ class Policies(fixture.Fixture):
         self.assertEqual((review["permission"], review["model"], review["effort"]), ("read", "opus", "high"))
         self.assertEqual((test["permission"], test["model"], test["effort"]), ("test", "sonnet", "medium"))
         self.assertEqual(qa["effort"], "low")
-        finish(self.claude, self.claude.run("claim_task", job_id=review["id"], cli=True), "changes_requested")
-        finish(self.claude, self.claude.run("claim_task", job_id=test["id"], cli=True))
-        state = finish(self.codex, self.codex.run("claim_task", job_id=qa["id"], native_codex=True))
+        finish(self.claude, self.claude.run("claim_task", job_id=review["id"]), "changes_requested")
+        finish(self.claude, self.claude.run("claim_task", job_id=test["id"]))
+        state = finish(self.codex, self.codex.run("claim_task", job_id=qa["id"]))
         new = state["jobs"][-1]
         self.assertEqual(
             (new["revision"], new["permission"], new["model"], new["effort"]), (2, "edit", "sonnet", "high")
@@ -124,9 +121,7 @@ class Policies(fixture.Fixture):
         )
         interrupted = finish(self.claude, writer)
         self.assertEqual(interrupted["state"], "interrupted")
-        report = self.codex.run("claim_task", job_id=interrupted["jobs"][-1]["id"])
-        self.assertTrue(cli.lease_check(self.codex, report)())
-        finish(self.codex, report)
+        self.assertEqual(len(interrupted["jobs"]), 1)
         read = self.claude.run("claim_task", job_id=reader)
         test = self.request(kind="qa", files=[], permission="test")["jobs"][0]["id"]
         self.assertRaises(ValueError, self.claude.run, "claim_task", job_id=test)
@@ -135,78 +130,14 @@ class Policies(fixture.Fixture):
         self.codex.run("set_write_access", writable=False)
         self.assertEqual(finish(self.claude, claim)["state"], "blocked")
 
-    def test_claude_desktop_subagent_pretool_hook(self):
-        session = str(uuid.uuid4())
-        self.claude.run("set_mode", mode="desktop", model="sonnet", effort="medium")
-        self.claude.run("bind_claude", session=session)
-        for level, state in (("high", "done"), ("low", "blocked")):
-            task = self.request(model="opus", effort="high")
-            waiter = self.claude.run("arm_claude", session=session)
-            entry = self.claude.run("poll_claude", session=session, waiter=waiter)["entry"]
-            prompt = claude_notice(self.root, entry)
-            self.assertIn("general-purpose", prompt)
-            self.assertIn('"model": "opus"', prompt)
-            self.assertIn('"effort": "high"', prompt)
-            job = task["jobs"][0]["id"]
-            with self.assertRaisesRegex(ValueError, "not confirmed"):
-                self.claude.run("claim_task", job_id=job)
-            event = dict(
-                session_id=session,
-                agent_id="local-worker",
-                cwd=str(self.root),
-                hook_event_name="PreToolUse",
-                model="claude-opus-4-6",
-                effort={"level": level},
-                tool_name="mcp__plugin_agent-bridge_agent-bridge__claim_task",
-                tool_input={"project": str(self.root), "job_id": job},
-            )
-            claude_hook(dict(event, session_id=str(uuid.uuid4())))
-            self.assertFalse(self.claude.rows("SELECT job FROM job_observation WHERE job=?", job))
-            response = claude_hook(event)
-            if state == "done":
-                self.assertIsNone(response)
-                finish(self.claude, self.claude.run("claim_task", job_id=job))
-            else:
-                self.assertEqual(response["decision"], "block")
-            self.assertEqual(self.codex.run("get_status", task_id=task["id"])["state"], state)
-        job = self.request()["jobs"][0]
-        self.assertEqual((job["model"], job["effort"]), ("sonnet", "medium"))
 
-    def test_antigravity_desktop_select_validate_and_restore(self):
-        session = str(uuid.uuid4())
-        chat = self.agy.run("chat")
-        self.agy.run("update_chat", nonce=chat["nonce"], phase="creating")
-        event = dict(workspacePaths=[str(self.root)], conversationId=session, hookEventName="PreInvocation")
-        hook("antigravity", dict(event, lastUserInput=welcome(chat["nonce"]), modelName="gemini-test-medium"))
-        for args, selected, actual in (
-            ({"effort": "high"}, "gemini-test-high", "gemini-test-high"),
-            ({}, "gemini-test-medium", "gemini-test-medium"),
-            ({"model": "gemini-other", "effort": "low"}, "gemini-other-low", "gemini-test-medium"),
-        ):
-            task = self.request(to="antigravity", **args)
-            job = task["jobs"][0]["id"]
-            with patch("receivers.subprocess.run") as run:
-                self.assertTrue(dispatch(self.agy, session=session))
-                cmd = run.call_args.args[0]
-                self.assertEqual(
-                    cmd[:-1], ["agentapi", "send-message", "--as-user", "--model=" + selected, session]
-                )
-            hook("antigravity", dict(event, lastUserInput=cmd[-1], modelName=actual))
-            if selected == actual:
-                claim = self.agy.run("claim_task", job_id=job)
-                finish(self.agy, claim)
-            else:
-                self.assertEqual(self.codex.run("get_status", task_id=task["id"])["state"], "blocked")
-                self.assertRaises(ValueError, self.agy.run, "claim_task", job_id=job)
-
-
-@unittest.skipUnless(os.name == "posix", "POSIX process fixtures")
+@unittest.skipUnless(os.name == "posix", "executable Python test fixtures")
 class ProjectWorkers(fixture.Fixture):
     fake = fixture.Process.fake
 
     def test_five_turn_conversation_with_real_project_and_fresh_defaults(self):
         self.fake("claude", "claude")
-        self.claude.run("set_mode", mode="cli", model="sonnet", effort="medium")
+        self.claude.run("set_defaults", model="sonnet", effort="medium")
         previous = {}
         for index, (kind, overrides, permission, model, effort) in enumerate(
             (
@@ -232,26 +163,24 @@ class ProjectWorkers(fixture.Fixture):
 
     def test_gemini_direct_discovery_and_override_suffix(self):
         self.fake("antigravity", "agy")
-        self.agy.run("set_mode", mode="cli", model="gemini-test-low")
+        self.agy.run("set_defaults", model="gemini-test-low")
         task = self.request(to="antigravity", kind="implement", effort="high")
         self.assertTrue(cli.dispatch_cli(self.agy))
         self.assertEqual(self.codex.run("get_context", task_id=task["id"])["state"], "done")
         self.assertEqual((self.root / "created.txt").read_text(), "new")
         self.assertEqual(self.request(to="antigravity")["jobs"][0]["effort"], "low")
 
-    def test_codex_desktop_selected_job_and_return_to_app_defaults(self):
+    def test_codex_selected_job_and_return_to_cli_defaults(self):
         binary = self.fake("codex", "codex").with_suffix("")
         log = self.home / "codex.jsonl"
-        chat = self.codex.run("chat")
-        self.codex.run("update_chat", session="t", nonce=chat["nonce"], phase="ready")
         args = dict(project=str(self.root), to="codex", kind="qa", request="inspect")
-        with patch.dict(os.environ, DESKTOP_LOG=str(log)):
+        with patch.object(cli, "environment", return_value=dict(os.environ, CODEX_RPC_LOG=str(log))):
             first = call(
                 "claude", "request_task", dict(args, model="test-model", effort="high", permission="test")
             )
-            dispatch(self.codex, str(binary), session="t")
+            cli.dispatch_cli(self.codex)
             second = call("claude", "request_task", dict(args, conversation_id=first["conversation_id"]))
-            dispatch(self.codex, str(binary), session="t")
+            cli.dispatch_cli(self.codex)
         self.assertTrue((self.root / "test.out").exists())
         self.assertEqual(self.file.read_text(encoding="utf8"), "원본")
         for task in (first, second):

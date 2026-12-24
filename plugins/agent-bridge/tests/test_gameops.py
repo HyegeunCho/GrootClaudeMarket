@@ -15,9 +15,9 @@ from unittest.mock import Mock, patch
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "scripts"))
 
-from desktop import claude_hook, exclusive, hook, welcome
+from locking import exclusive
 from protocol import call
-from receivers import dispatch
+import subscription as cli
 from store import AGENTS, ANSWER_LIMIT, ART_LIMIT, SCREEN_LIMIT, Store, register
 
 SESSION = "79ee7d25-ca06-4ad7-93d5-bd4698a05827"
@@ -40,12 +40,15 @@ class GameOps(unittest.TestCase):
         self.output = self.source.with_name("result.json")
         self.source.parent.mkdir(parents=True)
         self.source.write_text("분석 요청", encoding="utf8")
-        register(self.root, desktop=True, claude_native=True)
+        register(self.root, automatic=True)
 
     def store(self, actor):
         return self.stack.enter_context(contextlib.closing(Store(self.root, actor)))
 
     def tool(self, actor, name, **params):
+        if actor != "gameops" and name in {"submit_result", "claim_task", "renew_task", "request_revision"}:
+            with contextlib.closing(Store(self.root, actor)) as worker:
+                return worker.run(name, **params)
         return call(actor, name, {"project": str(self.root), **params})
 
     def sender(self, name, **params):
@@ -82,8 +85,8 @@ class GameOps(unittest.TestCase):
         state = json.loads(cli("list_agents", {}).stdout)
         self.assertEqual(state["gameops_protocol"], 1)
         self.assertEqual(set(state["agents"]), set(AGENTS))
-        self.assertEqual(set(state["chats"]), set(AGENTS))
-        self.assertTrue(state["desktop"])
+        self.assertNotIn("chats", state)
+        self.assertEqual({p["mode"] for p in state["receivers"].values()}, {"cli"})
         self.assertEqual(json.loads(cli("resolve_project", {}, self.source.parent).stdout)["project"], str(self.root))
         self.assertNotEqual(cli("request_task", self.params(), self.source.parent).returncode, 0)
         result = cli("request_task", self.params())
@@ -171,7 +174,7 @@ class GameOps(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             tasks = list(pool.map(lambda _: self.request(), range(8)))
         self.assertEqual(len({task["id"] for task in tasks}), 1)
-        self.assertEqual(len(self.tool("claude", "check_inbox")["jobs"]), 1)
+        self.assertEqual(len(self.store("claude").rows("SELECT id FROM jobs")), 1)
         for changes in ({"kind": "qa"}, {"request": "changed"}, {"to": "codex"}):
             with self.assertRaisesRegex(ValueError, "reused"):
                 self.request(**changes)
@@ -326,72 +329,6 @@ class GameOps(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reused"):
             self.request(kind="qa", files=files)
 
-    def test_claude_ignores_model_and_effort_at_request_wakeup_and_completion(self):
-        event = {"cwd": str(self.root), "session_id": SESSION}
-        claude_hook(dict(event, hook_event_name="UserPromptSubmit", prompt="agent-bridge connect"))
-        stop = dict(event, hook_event_name="Stop", model="opus", effort={"level": "high"})
-        claude_hook(stop, wait=True, once=True)
-        self.assertNotIn("profiles", self.sender("list_agents"))
-        task = self.request(
-            model="unused model", effort="unknown strength",
-            profiles={"claude": {"model": "old", "effort": "low"}},
-        )
-        store = self.store("claude")
-        row = store.one("SELECT profiles FROM request_options WHERE task=?", task["id"])
-        self.assertEqual(json.loads(row["profiles"]), {})
-        self.assertEqual(self.request(effort="medium")["id"], task["id"])
-        waiter = store.run("arm_claude", session=SESSION)
-        entry = store.run("poll_claude", session=SESSION, waiter=waiter)["entry"]
-        self.assertNotIn("model", entry)
-        self.assertNotIn("effort", entry)
-        claim = self.claim(task)
-        self.assertEqual(self.complete(claim, answer="{}")["state"], "done")
-        self.assertEqual(self.request(model="changed")["state"], "done")
-        self.assertFalse(store.rows("SELECT * FROM job_observation"))
-
-    def test_legacy_antigravity_options_ignored_on_retry_notice_claim_and_result(self):
-        store = self.store("antigravity")
-        chat = store.run("chat")
-        store.run("update_chat", nonce=chat["nonce"], phase="creating")
-        event = {"workspacePaths": [str(self.root)], "conversationId": SESSION}
-        hook("antigravity", dict(event, modelName="gemini-flash-medium", lastUserInput=welcome(chat["nonce"])))
-        self.assertNotIn("profiles", self.sender("list_agents"))
-        task = self.request(to="antigravity", model="x" * 1024, effort="old")
-        # Simulate a queued request made before desktop session matching was retired.
-        old = {"antigravity": {"model": "gemini-pro", "effort": "high"}}
-        store.db.execute("UPDATE request_options SET profiles=? WHERE task=?", (json.dumps(old), task["id"]))
-        self.assertEqual(self.request(to="antigravity", model="changed")["id"], task["id"])
-        entry = store.run("next_notice", session=SESSION)
-        self.assertEqual(set(entry), {"job", "task", "kind"})
-        claim = self.tool("antigravity", "claim_task", job_id=entry["job"])
-        self.assertNotIn("model", claim["context"]["jobs"][0])
-        self.assertNotIn("effort", claim["context"]["jobs"][0])
-        hook("antigravity", dict(event, modelName="another-model"))
-        self.tool(
-            "antigravity", "submit_result", job_id=entry["job"], token=claim["token"],
-            status="done", summary="ok", answer="{}",
-        )
-        result = self.sender("get_context", task_id=task["id"])
-        self.assertEqual(result["state"], "done")
-        self.assertNotIn("model", result["jobs"][0])
-        self.assertNotIn("effort", result["jobs"][0])
-        self.assertEqual(self.request(to="antigravity")["id"], task["id"])
-
-    def test_legacy_claude_failure_preserves_history_without_resubmission(self):
-        task = self.request()
-        store = self.store("claude")
-        old = {"claude": {"model": "opus", "effort": "high"}}
-        store.db.execute("UPDATE request_options SET profiles=? WHERE task=?", (json.dumps(old), task["id"]))
-        store.db.execute("UPDATE tasks SET state='blocked' WHERE id=?", (task["id"],))
-        store.db.execute(
-            "UPDATE jobs SET state='cancelled', error=? WHERE task=?",
-            ("claude session model or effort is unknown or does not match. Check list_agents.profiles.", task["id"]),
-        )
-        state = self.request(model="different", effort="very low")
-        self.assertEqual((state["id"], state["state"]), (task["id"], "blocked"))
-        self.assertIn("does not match", state["jobs"][0]["error"])
-        self.assertEqual(self.tool("claude", "check_inbox")["jobs"], [])
-
     def test_codex_retry_still_checks_model_and_effort(self):
         task = self.request(to="codex", model="test-model", effort="high")
         for changed in ({"model": "other", "effort": "high"}, {"model": "test-model", "effort": "low"}):
@@ -423,8 +360,7 @@ class GameOps(unittest.TestCase):
         review = status["jobs"][1]
         self.assertNotIn("effort", status["jobs"][0])
         self.assertEqual(review["model"], "test-model")
-        with self.assertRaisesRegex(ValueError, "App Server"):
-            self.tool("codex", "claim_task", job_id=review["id"])
+        self.assertEqual(self.tool("codex", "claim_task", job_id=review["id"])["mode"], "cli")
 
     @unittest.skipIf(os.name == "nt", "POSIX fake executable")
     def test_codex_defaults_isolate_gameops_from_startup_no_tools_instruction(self):
@@ -471,11 +407,11 @@ class GameOps(unittest.TestCase):
         binary.chmod(0o700)
         log = self.tmp / "commands.jsonl"
         store = self.store("codex")
-        store.run("update_chat", nonce=store.run("chat")["nonce"], session="dedicated", phase="ready")
         profile = {"model": "test-model", "effort": effort} if effort else {}
         task = self.request(to="codex", kind=kind, **profile, **options)
-        with patch.dict(os.environ, FAKE_ACCOUNT="chatgpt", FAKE_JOB=kind, FAKE_GAMEOPS="1", DESKTOP_LOG=str(log)):
-            dispatch(store, binary, session="dedicated")
+        env = dict(os.environ, FAKE_ACCOUNT="chatgpt", FAKE_JOB=kind, FAKE_GAMEOPS="1", CODEX_RPC_LOG=str(log))
+        with patch.object(cli, "executable", return_value=str(binary)), patch.object(cli, "environment", return_value=env):
+            cli.dispatch_cli(store)
         context = self.sender("get_context", task_id=task["id"])
         commands = dict(map(json.loads, log.read_text().splitlines()))
         self.assertNotIn("thread/resume", commands)
@@ -501,7 +437,7 @@ class GameOps(unittest.TestCase):
         lock.parent.mkdir()
         fake_os = Mock(name="windows")
         fake_os.name = "nt"
-        with (patch("desktop.os", fake_os), patch("desktop.db_path", return_value=lock),
+        with (patch("locking.os", fake_os), patch("locking.db_path", return_value=lock),
               patch.dict(sys.modules, msvcrt=backend)):
             with self.assertRaises(RuntimeError), exclusive(self.root, "codex") as acquired:
                 self.assertTrue(acquired)

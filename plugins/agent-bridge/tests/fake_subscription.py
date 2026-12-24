@@ -162,6 +162,10 @@ else:
             )
             Path("unlisted.txt").write_text("ignored")
     result = {"status": "done", "summary": model, "evidence": effort}
+    if context["request"].startswith("sum:"):
+        key = context["request"].split(":")[1]
+        values = json.loads(Path("work.json").read_text())[key]
+        result.update(summary=str(sum(values)), evidence=("claude:" if is_claude else "antigravity:") + f"{key}:{os.getpid()}")
     if context["owner"] == "gameops" and kind != "implement":
         result["answer"] = '{"ok":true}'
     if "invalid" in binary.name:

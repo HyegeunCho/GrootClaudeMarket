@@ -12,7 +12,7 @@ from pathlib import Path
 
 import subscription as cli
 import usage_panel
-from receivers import AppServer, codex_binary
+from receivers import AppServer
 from store import AGENTS, Store, project_root, validate_profile
 
 NAMES = {"codex": "Codex", "claude": "Claude", "antigravity": "Antigravity"}
@@ -23,7 +23,7 @@ AUTH = {
     "unknown": "확인 불가",
     None: "확인 불가",
 }
-ROLES = {"cli": "기본 CLI", "model": "모델별 CLI", "desktop": "데스크톱", "alternate": "별도 조회"}
+ROLES = {"cli": "기본 CLI", "model": "모델별 CLI", "alternate": "별도 조회"}
 ERRORS = (OSError, ValueError, KeyError, AttributeError, TypeError, RuntimeError, OverflowError)
 
 
@@ -235,7 +235,7 @@ def probe(agent, binary, helper=None, root=None, *, panel_dir=None):
 
 def routes(agent, receiver, root):
     config = cli.configuration(agent)
-    model = receiver.get("model") if receiver.get("mode") == "cli" else None
+    model = receiver.get("model")
     if agent == "claude" and not model:
         model = "sonnet"
     entries = {}
@@ -254,8 +254,6 @@ def routes(agent, receiver, root):
         if model and model not in row["models"]:
             row["models"].append(model)
 
-    if receiver.get("mode") == "desktop" and agent == "codex":
-        add(codex_binary(), None, "desktop", receiver.get("model"))
     overrides = config.get("models", {})
     for specific in dict.fromkeys([model, None, *overrides.keys()]):
         if specific:
@@ -347,8 +345,6 @@ def text(report):
                     )
                 )
             )
-        if mode == "desktop" and agent != "codex":
-            lines.append("  데스크톱 계정 확인 불가. 아래는 별도 CLI 조회 결과입니다.")
         for row in report["accounts"]:
             if row["agent"] != agent:
                 continue

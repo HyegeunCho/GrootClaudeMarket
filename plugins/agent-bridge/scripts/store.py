@@ -30,31 +30,18 @@ DAY = 86400
 NOTIFY_DELAY = 120
 MAX_ATTEMPTS = 3
 HIDDEN = ".agent-bridge"
-CHATS = """CREATE TABLE IF NOT EXISTS chats(
- agent TEXT PRIMARY KEY, enabled INTEGER, nonce TEXT, session TEXT, phase TEXT,
- updated INTEGER, error TEXT, monitor_pid INTEGER)"""
 REGISTRATION = """CREATE TABLE IF NOT EXISTS registration(
- id INTEGER PRIMARY KEY CHECK(id=1), active INTEGER NOT NULL, generation TEXT NOT NULL,
- claude_native INTEGER NOT NULL DEFAULT 0)"""
-LISTENER = """CREATE TABLE IF NOT EXISTS claude_listener(
- id INTEGER PRIMARY KEY CHECK(id=1), session TEXT NOT NULL, state TEXT NOT NULL,
- waiter TEXT, updated INTEGER NOT NULL)"""
+ id INTEGER PRIMARY KEY CHECK(id=1), active INTEGER NOT NULL, generation TEXT NOT NULL)"""
 OPTIONS = """CREATE TABLE IF NOT EXISTS request_options(
  task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
  client_id TEXT UNIQUE, input_snapshot TEXT, agent TEXT, kind TEXT, profiles TEXT NOT NULL)"""
 CLI_MODES = """CREATE TABLE IF NOT EXISTS cli_modes(
- agent TEXT PRIMARY KEY, model TEXT, effort TEXT)"""
-DESKTOP_DEFAULTS = """CREATE TABLE IF NOT EXISTS desktop_defaults(
  agent TEXT PRIMARY KEY, model TEXT, effort TEXT)"""
 POLICIES = """CREATE TABLE IF NOT EXISTS request_policy(
  task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, conversation TEXT NOT NULL,
  scope TEXT NOT NULL, assignments TEXT NOT NULL, history TEXT NOT NULL, stopping INTEGER DEFAULT 0)"""
 OBSERVATIONS = """CREATE TABLE IF NOT EXISTS job_observation(
  job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, session TEXT, observed TEXT, seen INTEGER)"""
-BASELINES = """CREATE TABLE IF NOT EXISTS app_baseline(
- agent TEXT PRIMARY KEY, session TEXT NOT NULL, model TEXT NOT NULL)"""
-TARGETS = """CREATE TABLE IF NOT EXISTS app_target(
- job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, session TEXT, model TEXT NOT NULL)"""
 JOB_AUTH = """CREATE TABLE IF NOT EXISTS job_auth(
  job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, command TEXT, auth TEXT, checked INTEGER)"""
 CHAT_TASKS = """CREATE TABLE IF NOT EXISTS chat_tasks(
@@ -151,7 +138,6 @@ def projects(fixed=None):
                 require(row is not None, "Missing settings")
                 root = Path(row["root"])
                 require(root.is_absolute() and db_path(root) == db, "Mismatched registration")
-                desktop = "chats" in tables and con.execute("SELECT 1 FROM chats WHERE enabled=1").fetchone()
                 active = con.execute(
                     "SELECT DISTINCT agent FROM presence WHERE channel='worker' AND seen>? ORDER BY agent",
                     (int(time.time()) - 90,),
@@ -161,7 +147,7 @@ def projects(fixed=None):
                         "project": str(root),
                         "available": root.is_dir() and root.resolve() == root,
                         "automatic": bool(row["automatic"]),
-                        "desktop": bool(desktop),
+                        "execution": "cli",
                         "allow_write": bool(row["writable"]),
                         "recent_workers": [r[0] for r in active],
                     }
@@ -172,19 +158,27 @@ def projects(fixed=None):
 
 
 def upgrade(con):
-    for schema in (CHATS, REGISTRATION, LISTENER, OPTIONS, CLI_MODES, CLI_GUARD,
-                   DESKTOP_DEFAULTS, POLICIES, OBSERVATIONS, BASELINES, TARGETS, JOB_AUTH, POLICY_GUARD, CHAT_TASKS, CHAT_GUARD):
+    for schema in (REGISTRATION, OPTIONS, CLI_MODES, CLI_GUARD, POLICIES, OBSERVATIONS,
+                   JOB_AUTH, POLICY_GUARD, CHAT_TASKS, CHAT_GUARD):
         con.execute(schema)
+    # Keep 2.x data readable. Never silently replay a task originally sent to an app.
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "desktop_defaults" in tables:
+        con.execute("""INSERT OR IGNORE INTO cli_modes(agent,model,effort)
+                       SELECT agent,model,effort FROM desktop_defaults""")
+    con.executemany("INSERT OR IGNORE INTO cli_modes(agent) VALUES(?)", [(a,) for a in AGENTS])
+    if "chats" in tables:
+        con.execute("UPDATE chats SET enabled=0 WHERE enabled=1")
+    if "claude_listener" in tables:
+        con.execute("DELETE FROM claude_listener")
+    if any(col[1] == "claude_native" for col in con.execute("PRAGMA table_info(registration)")):
+        con.execute("UPDATE registration SET claude_native=0 WHERE claude_native!=0")
     # 1.0 and 1.1 databases represented active registrations.
     con.execute("INSERT OR IGNORE INTO registration(id,active,generation) VALUES(1,1,?)", (ident(),))
 
 
-def register(root, automatic=False, writable=None, desktop=False, claude_native=False):
-    """automatic=None keeps the receiver mode of an existing registration."""
-    keep = automatic is None
-    require(not keep or not (desktop or claude_native), "Choose a receiver mode or keep the current one")
-    require(not claude_native or desktop, "--claude-native requires --desktop")
-    automatic = automatic or desktop
+def register(root, automatic=None, writable=None):
+    """Registration is independent of automatic polling of the external CLI queue."""
     root = Path(root).resolve(strict=True)
     require(root.is_dir() and root.parent != root and root != Path.home(), "Select a project folder")
     db = db_path(root)
@@ -206,41 +200,12 @@ def register(root, automatic=False, writable=None, desktop=False, claude_native=
             # A mode change or upgrade must not undo an existing read-only setting.
             previous = con.execute("SELECT writable FROM settings WHERE id=1").fetchone()
             writable = True if previous is None else bool(previous[0])
-        if keep:
-            # unregister already cleared these, so only a live registration has a mode to keep.
+        if automatic is None:
             row = con.execute("SELECT automatic FROM settings WHERE id=1").fetchone()
             automatic = bool(row and row[0])
-            desktop = automatic and bool(con.execute("SELECT 1 FROM chats WHERE enabled=1").fetchone())
-            claude_native = desktop and bool(
-                con.execute("SELECT claude_native FROM registration WHERE id=1").fetchone()[0]
-            )
-        con.execute("UPDATE registration SET active=1,claude_native=? WHERE id=1", (claude_native,))
+        con.execute("UPDATE registration SET active=1 WHERE id=1")
         if not automatic:
-            con.execute("DELETE FROM claude_listener")
             con.execute("DELETE FROM presence WHERE channel!='mcp'")
-        for agent in AGENTS:
-            con.execute(
-                """INSERT INTO chats(agent,enabled,nonce,phase,updated) VALUES(?,?,?,'new',0)
-                   ON CONFLICT(agent) DO UPDATE SET enabled=excluded.enabled,
-                   monitor_pid=CASE WHEN excluded.enabled=1 THEN chats.monitor_pid END""",
-                (agent, desktop, ident()),
-            )
-        if desktop:
-            listener = con.execute("SELECT session,state FROM claude_listener").fetchone()
-            if claude_native and not listener:
-                con.execute("""UPDATE chats SET phase='awaiting_connection',error=NULL,monitor_pid=NULL
-                               WHERE agent='claude'""")
-            if listener:
-                session, state = listener
-                stored = con.execute("SELECT session FROM chats WHERE agent='claude'").fetchone()[0]
-                require(
-                    stored in (None, session), "Disconnect the old Claude dedicated chat before switching"
-                )
-                phase = "closed" if state in ("paused", "closed") else "ready"
-                con.execute(
-                    "UPDATE chats SET session=?,phase=?,updated=? WHERE agent='claude'",
-                    (session, phase, int(time.time())),
-                )
         con.execute(
             """INSERT INTO settings VALUES(1,?,?,?,0)
                        ON CONFLICT(id) DO UPDATE SET automatic=excluded.automatic,
@@ -250,9 +215,8 @@ def register(root, automatic=False, writable=None, desktop=False, claude_native=
     return {
         "project": str(root),
         "automatic": automatic,
-        "desktop": desktop,
+        "execution": "cli",
         "writable": writable,
-        "claude_native": claude_native,
         "database": str(db),
     }
 
@@ -396,7 +360,7 @@ def gameops_input(root, client_id, kind, files):
 LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 
-def validate_profile(agent, profile, *, desktop=False):
+def validate_profile(agent, profile):
     require(isinstance(profile, dict) and profile.keys() <= {"model", "effort"}, "Unknown profile field")
     if "model" in profile:
         model = profile["model"]
@@ -405,11 +369,6 @@ def validate_profile(agent, profile, *, desktop=False):
         if agent == "claude":
             require(re.fullmatch(r"(?:claude-)?(?:opus|sonnet|haiku)(?:-[0-9.]+)*", model),
                     "Choose a Claude model (opus, sonnet or haiku)")
-            require(not desktop or model in ("opus", "sonnet", "haiku"),
-                    "Claude Desktop supports opus, sonnet or haiku aliases. Use CLI for exact IDs.")
-        elif agent == "antigravity":
-            require(not desktop or re.fullmatch(r"gemini-[a-z0-9.-]+", model),
-                    "Choose a Gemini model from agy models")
     if "effort" in profile:
         effort = profile["effort"]
         require(isinstance(effort, str) and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,31}", effort),
@@ -418,8 +377,8 @@ def validate_profile(agent, profile, *, desktop=False):
             require(effort in LEVELS, "Invalid reasoning effort")
 
 
-def normalize_profile(agent, profile, desktop=False):
-    validate_profile(agent, profile, desktop=desktop)
+def normalize_profile(agent, profile):
+    validate_profile(agent, profile)
     if agent == "antigravity":
         base, _, suffix = profile.get("model", "").rpartition("-")
         if suffix in LEVELS and base.startswith("gemini-"):
@@ -429,7 +388,7 @@ def normalize_profile(agent, profile, desktop=False):
     return profile
 
 
-def assignments_for(pairs, primary, modes, desktop, common, profiles, stages, model, effort, permission, chat=False):
+def assignments_for(pairs, primary, defaults, common, profiles, stages, model, effort, permission):
     """Resolve every field once per (role, receiver), including future revision jobs."""
     require(isinstance(profiles, dict) and profiles.keys() <= {a for a, _ in pairs},
             "Profile for an unassigned agent")
@@ -439,7 +398,6 @@ def assignments_for(pairs, primary, modes, desktop, common, profiles, stages, mo
                 "Unassigned stage agent")
     selected = {}
     for agent, role in pairs:
-        native = agent not in modes
         stage = dict(stages.get(role, {}).get(agent, {}))
         access = stage.pop("permission", permission if primary == (agent, role) else None)
         access = access or ("edit" if role == "implement" else "read")
@@ -448,14 +406,11 @@ def assignments_for(pairs, primary, modes, desktop, common, profiles, stages, mo
         target = {k: v for k, v in (("model", model), ("effort", effort)) if v is not None
                   and agent == primary[0]}
         options = {}
-        for layer in (modes.get(agent, desktop.get(agent, {})), common, target, profiles.get(agent, {}), stage):
-            options.update(normalize_profile(agent, layer, native))
-        if not native:
-            if agent == "claude":
-                options.setdefault("model", "sonnet")
-            if agent == "antigravity" and not chat:
-                require("model" in options, "Configure or request a Gemini model from agy models")
-            options["mode"] = "cli"
+        for layer in (defaults[agent], common, target, profiles.get(agent, {}), stage):
+            options.update(normalize_profile(agent, layer))
+        if agent == "claude":
+            options.setdefault("model", "sonnet")
+        options["mode"] = "cli"
         selected.setdefault(role, {})[agent] = dict(options, permission=access)
     return selected
 
@@ -469,30 +424,15 @@ def stored_profiles(raw):
     return {a: v for a, v in json.loads(raw).items() if a == "codex" or v.get("mode") == "cli"}
 
 
-def request_profiles(to, eligible, modes, profiles, model, effort):
-    require(isinstance(profiles, dict) and profiles.keys() <= set(AGENTS), "Unknown profile")
-    selected = {}
-    for agent, profile in profiles.items():
-        require(isinstance(profile, dict) and profile.keys() <= {"model", "effort"}, "Unknown profile field")
-        if agent in modes or agent == "codex":
-            require(profile, "Empty profile")
-            selected[agent] = profile
-    if (to in modes or to == "codex") and (model is not None or effort is not None):
-        require(to not in selected, "Specify the primary agent profile only once")
-        selected[to] = {k: v for k, v in (("model", model), ("effort", effort)) if v is not None}
-    require(selected.keys() <= eligible, "Profile for an unassigned agent")
-    for agent in eligible:
-        if agent in modes:
-            selected[agent] = {**modes[agent], **selected.get(agent, {})}
-            if agent == "claude":
-                selected[agent].setdefault("model", "sonnet")
-            if agent == "antigravity":
-                require("model" in selected[agent], "Configure or request a Gemini model from agy models")
-        if agent in selected:
-            validate_profile(agent, selected[agent])
-            if agent in modes:
-                selected[agent]["mode"] = "cli"
-    return selected
+def request_profiles(to, defaults, profiles, model, effort):
+    require(isinstance(profiles, dict) and profiles.keys() <= {to}, "Profile for an unassigned agent")
+    override = {k: v for k, v in (("model", model), ("effort", effort)) if v is not None}
+    require(not (override and profiles), "Specify the primary agent profile only once")
+    require(to not in profiles or profiles[to], "Empty profile")
+    selected = {**defaults[to], **normalize_profile(to, profiles.get(to, override))}
+    if to == "claude":
+        selected.setdefault("model", "sonnet")
+    return {to: dict(selected, mode="cli")}
 
 
 class Store:
@@ -526,10 +466,9 @@ class Store:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.now = int(time.time())
-            registration = self.one("SELECT active,generation,claude_native FROM registration WHERE id=1")
-            self.native_only = bool(registration["claude_native"])
+            registration = self.one("SELECT active,generation FROM registration WHERE id=1")
             if not registration["active"] or registration["generation"] != self.generation:
-                raise RegistrationEnded("Project was unregistered. Restart this receiver.")
+                raise RegistrationEnded("Project was unregistered. Reopen the project after registration.")
             self.config = self.one("SELECT * FROM settings WHERE id=1")
             require(self.config["root"] == str(self.root), "Project registration mismatch")
             self.recover()
@@ -537,40 +476,16 @@ class Store:
                 self.cleanup()
             return getattr(self, method)(**args)
 
-    def cli_modes(self):
+    def cli_defaults(self):
         return {row["agent"]: {k: row[k] for k in ("model", "effort") if row[k] is not None}
                 for row in self.rows("SELECT agent,model,effort FROM cli_modes")}
 
-    def desktop_defaults(self):
-        return {row["agent"]: {k: row[k] for k in ("model", "effort") if row[k] is not None}
-                for row in self.rows("SELECT * FROM desktop_defaults")}
-
-    def set_mode(self, mode, model=None, effort=None):
-        require(self.agent in AGENTS and mode in ("cli", "desktop"), "Invalid receiver mode")
-        profile = {k: v for k, v in (("model", model), ("effort", effort)) if v is not None}
-        profile = normalize_profile(self.agent, profile, desktop=mode == "desktop")
-        model, effort = profile.get("model"), profile.get("effort")
-        if (self.agent in self.cli_modes()) != (mode == "cli"):
-            # Keep queued jobs, subsequent review rounds and active leases on their original receiver.
-            for row in self.rows("SELECT builder,checks FROM tasks WHERE state='running'"):
-                assigned = {a for a, _ in json.loads(row["checks"])}
-                require(self.agent not in assigned and self.agent != row["builder"],
-                        "Finish or cancel assigned tasks before changing mode")
-            require(not self.rows("SELECT 1 FROM jobs WHERE agent=? AND state='claimed'", self.agent),
-                    "Wait for the active job to finish")
-            self.db.execute("DELETE FROM presence WHERE agent=? AND channel!='mcp'", (self.agent,))
-            if self.agent == "claude":
-                self.db.execute("DELETE FROM claude_listener")
-                self.db.execute("""UPDATE chats SET session=NULL,monitor_pid=NULL,nonce=?,error=NULL,
-                                   phase=? WHERE agent='claude'""",
-                                (ident(), "awaiting_connection" if self.native_only else "new"))
-        if mode == "cli":
-            self.db.execute("INSERT OR REPLACE INTO cli_modes VALUES(?,?,?)", (self.agent, model, effort))
-        else:
-            self.db.execute("DELETE FROM cli_modes WHERE agent=?", (self.agent,))
-            self.db.execute("INSERT OR REPLACE INTO desktop_defaults VALUES(?,?,?)", (self.agent, model, effort))
-        return {"project": str(self.root), "agent": self.agent, "mode": mode, **profile,
-                "automatic": bool(self.config["automatic"])}
+    def set_defaults(self, model=None, effort=None):
+        profile = normalize_profile(self.agent, {k: v for k, v in (("model", model), ("effort", effort))
+                                                  if v is not None})
+        self.db.execute("UPDATE cli_modes SET model=?,effort=? WHERE agent=?",
+                        (profile.get("model"), profile.get("effort"), self.agent))
+        return {"project": str(self.root), "agent": self.agent, "mode": "cli", **profile}
 
     def set_write_access(self, writable):
         require(type(writable) is bool, "Choose --read-only or --allow-write")
@@ -584,8 +499,6 @@ class Store:
         )
         self.db.execute("UPDATE registration SET active=0,generation=?", (ident(),))
         self.db.execute("UPDATE settings SET automatic=0,writable=0")
-        self.db.execute("UPDATE chats SET enabled=0,monitor_pid=NULL")
-        self.db.execute("DELETE FROM claude_listener")
         self.db.execute("DELETE FROM presence")
         return {"project": str(self.root), "registered": False, "history_preserved": True}
 
@@ -624,29 +537,17 @@ class Store:
             self.db.execute("INSERT OR REPLACE INTO presence VALUES(?, 'worker-project', ?)", (self.agent, self.now))
 
     def list_agents(self):
-        modes = self.cli_modes()
-        desktop = self.desktop_defaults()
-        listener = self.listener()
-        if listener and listener["state"] == "waiting" and self.now - listener["updated"] >= 90:
-            listener["state"] = "offline"
-        chats = {
-            r.pop("agent"): r
-            for r in self.rows("SELECT agent,session,phase,updated,error FROM chats WHERE enabled=1")
-        }
+        defaults = self.cli_defaults()
         return {
             "project": str(self.root),
-            "receivers": {a: {"mode": "cli", **modes[a]} if a in modes else {"mode": "desktop", **desktop.get(a, {})}
-                          for a in AGENTS},
-            "request_policy": {"version": 1, "scopes": ["project", "files"], "permissions": ["read", "test", "edit"],
-                               "desktop_models": {"claude": "opus|sonnet|haiku", "antigravity": "Gemini model ID",
-                                                  "codex": "model/list"}},
+            "execution": "cli",
+            "chat_execution": "cli",
+            "groups": True,
+            "receivers": {a: {"mode": "cli", **defaults[a]} for a in AGENTS},
+            "request_policy": {"version": 1, "scopes": ["project", "files"], "permissions": ["read", "test", "edit"]},
             "gameops_protocol": 1,
             "project_protocol": 1,
-            "claude_native": self.native_only,
-            "claude_listener": listener,
             "automatic": bool(self.config["automatic"]),
-            "desktop": bool(self.config["automatic"] and chats),
-            "chats": chats,
             "allow_write": bool(self.config["writable"]),
             "agents": {
                 a: self.rows(
@@ -671,20 +572,9 @@ class Store:
         rows = self.rows("SELECT profiles FROM request_options WHERE task=?", job["task"])
         return stored_profiles(rows[0]["profiles"]).get(job["agent"], {}) if rows else {}
 
-    def chat(self):
-        rows = self.rows("SELECT * FROM chats WHERE agent=? AND enabled=1", self.agent)
-        return rows[0] if self.config["automatic"] and rows else None
-
-    def baseline(self, session, model=None):
-        if model and re.fullmatch(r"gemini-[a-z0-9.-]+", model):
-            self.db.execute("INSERT OR REPLACE INTO app_baseline VALUES(?,?,?)",
-                            (self.agent, session, model))
-        rows = self.rows("SELECT model FROM app_baseline WHERE agent=? AND session=?", self.agent, session)
-        return rows[0]["model"] if rows else None
-
-    def observe(self, job_id, observed, session=None):
+    def observe(self, job_id, observed):
         self.db.execute("INSERT OR REPLACE INTO job_observation VALUES(?,?,?,?)",
-                        (job_id, session, json.dumps(observed), self.now))
+                        (job_id, None, json.dumps(observed), self.now))
 
     def record_auth(self, job_id, auth, command):
         self.one("SELECT id FROM jobs WHERE id=? AND agent=? AND state='claimed'", job_id, self.agent)
@@ -704,212 +594,15 @@ class Store:
                 row = rows[0]
                 profile = self.job_profile(row)
                 observed = json.loads(row["observed"] or "{}")
-                result[agent] = {"active": row["state"] == "claimed", "mode": profile.get("mode","desktop"),
+                result[agent] = {"active": row["state"] == "claimed", "mode": profile.get("mode","previous"),
                                  "model": observed.get("model", profile.get("model")), "auth": row["auth"],
                                  "effort": observed.get("effort", profile.get("effort")),
                                  "command": row["command"], "checked_at": row["checked"]}
         return result
 
-    def app_target(self, job_id, model, session):
-        self.db.execute("INSERT OR REPLACE INTO app_target VALUES(?,?,?)", (job_id, session, model))
-
-    def observe_desktop(self, job_id, session, model, effort=None):
-        """Only a host hook, never the sender or MCP arguments, can confirm a desktop selection."""
-        if self.agent in self.cli_modes():
-            return
-        queued = self.rows("SELECT * FROM jobs WHERE id=? AND agent=? AND state='queued' AND attempts>0",
-                           job_id, self.agent)
-        if not queued:
-            return
-        job = queued[0]
-        if job["kind"] == "report" or "scope" not in self.task(job["task"]):
-            return
-        if self.agent == "antigravity":
-            targets = self.rows("SELECT session,model FROM app_target WHERE job=?", job_id)
-            if not targets or targets[0]["session"] not in (None, session):
-                return
-            profile = normalize_profile(self.agent, {"model": targets[0]["model"]}, True)
-            base, _, suffix = (model or "").rpartition("-")
-            if suffix in LEVELS:
-                model, effort = base, suffix
-            match = profile["model"] == model
-        else:
-            bound = self.listener() or self.chat()
-            if bound and bound.get("session") != session:
-                return
-            profile = self.job_profile(job)
-            desired = profile.get("model")
-            if not desired and "effort" not in profile:
-                return
-            match = not desired or model == desired or (model or "").startswith("claude-" + desired + "-")
-        if not match or ("effort" in profile and profile["effort"] != effort):
-            return self.reject_selection(job_id, "Desktop model or effort unavailable or different. "
-                                         "Check application version, hooks and model settings.")
-        self.observe(job_id, {k: v for k, v in (("model", model), ("effort", effort)) if v}, session)
-
-    def reject_selection(self, job_id, reason):
-        queued = self.rows("SELECT task FROM jobs WHERE id=? AND state='queued' AND agent=?", job_id, self.agent)
-        if not queued:
-            return
-        self.db.execute("UPDATE jobs SET state='blocked',error=?,finished=? WHERE id=?",
-                        (reason, self.now, job_id))
-        self.finish(self.task(queued[0]["task"]), "blocked")
-        return reason
-
-    def update_chat(self, nonce, phase=None, session=None, error=None):
-        current = self.chat()
-        require(current and current["nonce"] == nonce, "Desktop registration changed")
-        require(not session or current["session"] in (None, session), "Unexpected conversation ID")
-        self.db.execute(
-            """UPDATE chats SET phase=coalesce(?,phase), session=coalesce(?,session),
-               updated=?,error=? WHERE agent=?""",
-            (phase, session, self.now, error, self.agent),
-        )
-
-    def reset_chat(self):
-        require(self.chat() or (self.agent == "claude" and self.listener()), "No dedicated chat to reset")
-        require(
-            not self.rows("SELECT id FROM jobs WHERE agent=? AND state='claimed'", self.agent),
-            "Wait for the active job to finish",
-        )
-        if self.agent == "claude":
-            self.db.execute("DELETE FROM claude_listener")
-            self.db.execute("DELETE FROM presence WHERE agent='claude' AND channel='worker'")
-        self.db.execute(
-            """UPDATE chats SET phase=?, session=NULL, nonce=?, updated=?, error=NULL,
-               monitor_pid=NULL WHERE agent=?""",
-            (
-                "awaiting_connection" if self.agent == "claude" and self.native_only else "new",
-                ident(),
-                self.now,
-                self.agent,
-            ),
-        )
-        return {"reset": self.agent}
-
-    def listener(self):
-        rows = self.rows("SELECT session,state,updated FROM claude_listener")
-        return rows[0] if rows else None
-
-    def replaceable(self, listener):
-        """A closed or silent conversation can be replaced, but never one that still holds work."""
-        if self.rows("SELECT 1 FROM jobs WHERE agent='claude' AND state='claimed' LIMIT 1"):
-            return False
-        # A notified conversation may be waiting for an approval, so allow it more time.
-        limit = 600 if listener["state"] == "notified" else 90
-        return listener["state"] in ("paused", "closed") or self.now - listener["updated"] >= limit
-
-    def claude_vacant(self, session):
-        """Whether an earlier connection ended and this new conversation could take it over."""
-        listener = self.listener()
-        return bool(
-            self.config["automatic"]
-            and listener
-            and listener["session"] != session
-            and listener["state"] != "paused"
-            and self.replaceable(listener)
-        )
-
-    def bind_claude(self, session, disconnect=False):
-        require(self.agent == "claude" and self.config["automatic"], "Enable --auto or --desktop first")
-        require("claude" not in self.cli_modes(), "Claude CLI mode is enabled. Switch to desktop to connect.")
-        current = self.listener()
-        chat = self.chat()
-        if disconnect:
-            require(current and current["session"] == session, "Only the connected session can disconnect")
-        elif current:
-            if current["session"] != session:
-                require(
-                    self.replaceable(current),
-                    "다른 Claude 대화가 연결돼 있습니다. 그 대화의 업무가 끝난 뒤 "
-                    "agent-bridge disconnect를 보내거나 대화를 닫고 다시 연결하세요.",
-                )
-                if chat:
-                    # The new nonce and session retire the previous conversation for good.
-                    self.db.execute(
-                        """UPDATE chats SET session=NULL,nonce=?,phase='new',monitor_pid=NULL
-                           WHERE agent='claude'""",
-                        (ident(),),
-                    )
-                    chat = self.chat()
-        elif chat:
-            require(
-                chat["session"] in (None, session) and chat["phase"] != "creating",
-                "Another dedicated chat exists. Check status before using reset-chat.",
-            )
-        self.db.execute(
-            "INSERT OR REPLACE INTO claude_listener VALUES(1,?,?,NULL,?)",
-            (session, "paused" if disconnect else "connected", self.now),
-        )
-        if chat:
-            self.update_chat(chat["nonce"], session=session, phase="closed" if disconnect else "opening")
-        self.db.execute("DELETE FROM presence WHERE agent='claude' AND channel='worker'")
-        return self.listener()
-
-    def arm_claude(self, session):
-        current = self.listener()
-        chat = self.chat()
-        if not self.config["automatic"] or self.agent != "claude" or "claude" in self.cli_modes():
-            return None
-        if (
-            not current
-            and chat
-            and chat["session"] == session
-            and chat["phase"] in ("opening", "ready", "closed")
-        ):
-            # An existing 1.1 dedicated chat can use the native hooks when resumed.
-            current = self.bind_claude(session)
-        if not current or current["session"] != session or current["state"] == "paused":
-            return None
-        if chat:
-            self.update_chat(chat["nonce"], session=session, phase="ready")
-        waiter = ident()
-        self.db.execute("UPDATE claude_listener SET state='waiting',waiter=?,updated=?", (waiter, self.now))
-        return waiter
-
-    def poll_claude(self, session, waiter):
-        # A later Stop, session close, reset or unregister invalidates this waiter before it can dequeue.
-        if not self.config["automatic"] or not self.rows(
-            "SELECT 1 FROM claude_listener WHERE session=? AND waiter=? AND state='waiting'", session, waiter
-        ):
-            return {"stop": True}
-        entry = self.next_notice(session=session if self.chat() else None, native=True)
-        if entry:
-            self.db.execute("UPDATE claude_listener SET state='notified',waiter=NULL,updated=?", (self.now,))
-        else:
-            self.db.execute(
-                "UPDATE claude_listener SET updated=? WHERE updated<=?", (self.now, self.now - 30)
-            )
-        return {"entry": entry}
-
-    def claude_lifecycle(self, session, pid, started):
-        listener = self.listener()
-        if listener and listener["session"] == session:
-            if listener["state"] == "paused":
-                return
-            if not started:
-                self.db.execute(
-                    "UPDATE claude_listener SET state='closed',waiter=NULL,updated=?", (self.now,)
-                )
-                self.db.execute("DELETE FROM presence WHERE agent='claude' AND channel='worker'")
-                if self.chat():
-                    self.update_chat(self.chat()["nonce"], phase="closed")
-            return
-        chat = self.chat()
-        if not chat or not session:
-            return
-        matches = chat["session"] == session
-        if started and matches and chat["phase"] in ("opening", "ready", "closed"):
-            self.db.execute("UPDATE chats SET monitor_pid=? WHERE agent='claude'", (pid,))
-            self.update_chat(chat["nonce"], phase="opening")
-        elif pid == chat["monitor_pid"] and ((started and not matches) or (not started and matches)):
-            # A process may switch to another conversation without exiting.
-            self.db.execute("UPDATE chats SET monitor_pid=NULL WHERE agent='claude'")
-            self.update_chat(chat["nonce"], phase="closed")
-
     def task(self, task_id):
         task = self.one("SELECT * FROM tasks WHERE id=?", task_id)
-        for key in ("files", "checks", "notify"):
+        for key in ("files", "checks"):
             task[key] = json.loads(task[key])
         if task["owner"] == GAMEOPS:
             stamp = self.one("SELECT input_snapshot FROM request_options WHERE task=?", task_id)["input_snapshot"]
@@ -949,7 +642,7 @@ class Store:
         )
 
     def request_task(
-        self, to, kind, request, files=None, reviewers=None, qa=None, max_revisions=0, notify=None,
+        self, to, kind, request, files=None, reviewers=None, qa=None, max_revisions=0,
         client_id=None, model=None, effort=None, profiles=None, project_ref=None,
         scope=None, permission=None, conversation_id=None, common=None, stages=None,
         _chat=None,
@@ -970,10 +663,6 @@ class Store:
                 )
                 checks.extend((a, role) for a in recipients)
         require(len(checks) == len(set(checks)), "Duplicate assignment")
-        notify = notify or []
-        require(
-            isinstance(notify, list) and all(a in AGENTS for a in notify), "Invalid notification recipients"
-        )
         if self.agent == GAMEOPS:
             require(all(v is None for v in (scope, permission, conversation_id, common, stages)),
                     "GameOps uses its existing scoped protocol")
@@ -989,8 +678,8 @@ class Store:
         builder = to if kind == "implement" else self.agent
         input_snapshot = None
         if self.agent == GAMEOPS:
-            require(not (max_revisions or reviewers or qa or notify), "GameOps supports one assignment only")
-            profiles = request_profiles(to, {to}, self.cli_modes(),
+            require(not (max_revisions or reviewers or qa), "GameOps supports one assignment only")
+            profiles = request_profiles(to, self.cli_defaults(),
                                         {} if profiles is None else profiles, model, effort)
             encoded_profiles = json.dumps(profiles, sort_keys=True)
             if project_ref:
@@ -1024,13 +713,8 @@ class Store:
             pairs = set(checks)
             if kind == "implement" or max_revisions:
                 pairs.add((builder, "implement"))
-            modes, desktop = self.cli_modes(), self.desktop_defaults()
-            if _chat:
-                # Reuse the configured defaults without switching the project's legacy receivers.
-                modes = {a: modes.get(a, desktop.get(a, {})) for a in AGENTS}
-            assignments = assignments_for(pairs, (to, kind), modes, desktop,
-                                          common or {}, profiles or {}, stages or {}, model, effort, permission,
-                                          chat=bool(_chat))
+            assignments = assignments_for(pairs, (to, kind), self.cli_defaults(), common or {}, profiles or {},
+                                          stages or {}, model, effort, permission)
             if any(p["permission"] == "test" for group in assignments.values() for p in group.values()):
                 require(scope == "project" and self.config["writable"],
                         "Tests that produce artifacts require a writable project")
@@ -1052,7 +736,7 @@ class Store:
                 json.dumps(files),
                 builder,
                 json.dumps(checks),
-                json.dumps(notify),
+                "[]",  # Preserve the legacy tasks table layout.
                 max_revisions,
                 digest,
                 self.now,
@@ -1140,7 +824,7 @@ class Store:
                                 AND j.agent=? AND j.state='queued' AND j.kind!='report'
                                 ORDER BY j.rowid""", group_id, self.generation, owner, self.agent):
             if self.available(self.task(job["task"]), job):
-                return self.claim_task(job["id"], cli=True, chat=True)
+                return self.claim_task(job["id"], chat=True)
         return None
 
     def fail_chat(self, job_id, token):
@@ -1167,13 +851,6 @@ class Store:
             (key,),
         )
         self.db.execute("DELETE FROM locks WHERE job IN (SELECT id FROM jobs WHERE task=?)", (key,))
-        if state != "cancelled" and task["owner"] != GAMEOPS:
-            # The original chat reads its own results via MCP. Do not wake a second chat.
-            recipients = [task["owner"], *task["notify"]]
-            if self.rows("SELECT 1 FROM chat_tasks WHERE task=?", key):
-                recipients = [a for a in task["notify"] if a != task["owner"]]
-            for recipient in dict.fromkeys(recipients):
-                self.enqueue(task, recipient, "report")
 
     def revise(self, task):
         if task["revision"] > task["max_revisions"] or not self.config["writable"]:
@@ -1259,24 +936,7 @@ class Store:
             "untrusted": True,
         }
 
-    def check_inbox(self, task_id=None):
-        self.heartbeat("mcp")
-        return {
-            "agent": self.agent,
-            "jobs": self.rows(
-                """SELECT id,task,kind,revision,state,expires,attempts,error
-                FROM jobs WHERE agent=? AND state IN ('queued','claimed') AND (? IS NULL OR task=?)
-                AND (kind='report' OR task NOT IN (SELECT task FROM chat_tasks))
-                ORDER BY rowid LIMIT 50""",
-                self.agent,
-                task_id,
-                task_id,
-            ),
-        }
-
     def available(self, task, job):
-        if job["kind"] == "report":
-            return True
         writing = can_write({**job, **self.job_profile(job)})
         if task.get("stop_requested") or (writing and not self.config["writable"]):
             return False
@@ -1290,37 +950,25 @@ class Store:
             for p in task["files"]
         )
 
-    def claim_task(self, job_id, native_codex=False, cli=False, chat=False):
+    def claim_task(self, job_id, *, chat=False):
         job = self.one("SELECT * FROM jobs WHERE id=? AND agent=? AND state='queued'", job_id, self.agent)
         task = self.task(job["task"])
         profile = self.job_profile(job)
-        managed = job["kind"] != "report" and bool(self.rows("SELECT 1 FROM chat_tasks WHERE task=?", job["task"]))
+        managed = bool(self.rows("SELECT 1 FROM chat_tasks WHERE task=?", job["task"]))
         require(managed == chat, "Chat jobs require the initiating MCP dispatcher")
-        require(cli == (chat or self.agent in self.cli_modes()), "Wrong receiver mode for this job")
-        require(job["kind"] == "report" or cli == (profile.get("mode") == "cli"), "Receiver mode changed")
-        if cli and not chat:
-            require(self.config["automatic"], "Automatic delivery disabled")
-        if not cli and ("model" in profile or "effort" in profile
-                        or self.rows("SELECT 1 FROM app_target WHERE job=?", job_id)):
-            if self.agent == "codex":
-                require(native_codex, "Selected Codex model or effort requires the App Server receiver")
-            else:
-                observed = self.rows("SELECT observed FROM job_observation WHERE job=? AND seen>?",
-                                     job_id, self.now - NOTIFY_DELAY)
-                require(observed, "Desktop profile not confirmed. Check the receiver hook and model.")
+        require(profile.get("mode") == "cli",
+                "Pre-migration job. Review it before resubmitting via CLI.")
         require(self.available(task, job), "File reserved or writing disabled")
-        if job["kind"] != "report":
-            if task["snapshot"] != current_snapshot(self.root, task):
-                self.finish(task, "stale")
-                return {"state": "stale", "task": task["id"]}
-            keys = ([""] if task.get("scope") == "project" or task.get("project_ref") == "discover"
-                    else [lock_key(p) for p in task["files"]])
-            self.db.executemany(
-                "INSERT INTO locks VALUES(?,?,?)",
-                [(key, job_id, can_write({**job, **profile})) for key in keys],
-            )
-        if cli or "scope" in task:
-            self.db.execute("UPDATE jobs SET state=? WHERE id=?", ("chat_claiming" if chat else "policy_claiming", job_id))
+        if task["snapshot"] != current_snapshot(self.root, task):
+            self.finish(task, "stale")
+            return {"state": "stale", "task": task["id"]}
+        keys = ([""] if task.get("scope") == "project" or task.get("project_ref") == "discover"
+                else [lock_key(p) for p in task["files"]])
+        self.db.executemany(
+            "INSERT INTO locks VALUES(?,?,?)",
+            [(key, job_id, can_write({**job, **profile})) for key in keys],
+        )
+        self.db.execute("UPDATE jobs SET state=? WHERE id=?", ("chat_claiming" if chat else "policy_claiming", job_id))
         token = secrets.token_hex(16)
         self.db.execute(
             "UPDATE jobs SET state='claimed',token=?,expires=?,error=NULL WHERE id=?",
@@ -1351,8 +999,6 @@ class Store:
 
     def continue_job(self, job_id, token):
         job = self.active(job_id, token)
-        if job["kind"] == "report":
-            return True
         task = self.task(job["task"])
         return not task.get("stop_requested") and (
             bool(self.config["writable"]) or not can_write({**job, **self.job_profile(job)}))
@@ -1361,11 +1007,8 @@ class Store:
         job = self.active(job_id, token)
         task = self.task(job["task"])
         role = job["kind"]
-        if role != "report" and not self.continue_job(job_id, token):
+        if not self.continue_job(job_id, token):
             status, summary, evidence, answer = "blocked", "Stopped. Inspect any partial edits.", "", None
-        if self.agent == "claude" and (self.listener() or {}).get("state") == "notified":
-            # The next Stop hook can arrive after the sender has queued its follow-up.
-            self.heartbeat("worker")
         require(
             status in RESULTS
             and isinstance(summary, str)
@@ -1374,8 +1017,6 @@ class Store:
             and len(evidence) <= 4000,
             "Invalid result",
         )
-        if role == "report":
-            require(status == "done", "A report only needs acknowledgement")
         if role == "implement":
             require(status != "changes_requested", "Use blocked for an incomplete implementation")
         if role in ("qa", "review") and status != "blocked":
@@ -1399,8 +1040,6 @@ class Store:
         )
         self.db.execute("DELETE FROM locks WHERE job=?", (job_id,))
         self.db.execute("UPDATE tasks SET updated=? WHERE id=?", (self.now, task["id"]))
-        if role == "report":
-            return self.get_status(task["id"])
         current = current_snapshot(self.root, task)
         if task["owner"] == GAMEOPS and role == "implement" and current:
             initial = self.one("SELECT input_snapshot FROM request_options WHERE task=?", task["id"])
@@ -1459,71 +1098,34 @@ class Store:
         self.finish(task, "cancelled")
         return self.get_status(task_id)
 
-    def next_notice(self, include_reports=True, session=None, monitor_pid=None, native=False, cli=False):
-        if not self.config["automatic"] or cli != (self.agent in self.cli_modes()):
+    def next_notice(self):
+        if not self.config["automatic"]:
             return None
-        if cli:
-            self.heartbeat("cli")
-        if not cli and self.agent == "claude" and self.listener() and not native:
-            return None
-        chat = None if cli else self.chat()
-        if chat:
-            if self.agent == "claude" and not session and monitor_pid and monitor_pid == chat["monitor_pid"]:
-                session = chat["session"]
-            if not session or session != chat["session"] or chat["phase"] not in ("opening", "ready"):
-                return None
-            if self.agent == "claude" and (chat["phase"] != "ready" or self.now - chat["updated"] >= 30):
-                self.update_chat(chat["nonce"], phase="ready")
-        elif session or monitor_pid:
-            return None
+        self.heartbeat("cli")
         self.heartbeat("worker")
-        if (chat or native or cli) and self.rows(
-            """SELECT id FROM jobs WHERE agent=? AND (state='claimed'
-                    OR (state='queued' AND notify_after>?)) LIMIT 1""",
-            self.agent,
-            self.now,
-        ):
+        if self.rows("SELECT id FROM jobs WHERE agent=? AND state='claimed' LIMIT 1", self.agent):
             return None
         for job in self.rows(
             """SELECT * FROM jobs WHERE state='queued' AND agent=?
-                                AND (kind='report' OR task NOT IN (SELECT task FROM chat_tasks))
+                                AND kind!='report' AND task NOT IN (SELECT task FROM chat_tasks)
                                 AND notify_after<=? AND attempts<? ORDER BY rowid""",
             self.agent,
             self.now,
             MAX_ATTEMPTS,
         ):
-            if not include_reports and job["kind"] == "report":
-                continue
-            task = self.task(job["task"])
-            if not self.available(task, job):
-                continue
             profile = self.job_profile(job)
+            if profile.get("mode") != "cli" or not self.available(self.task(job["task"]), job):
+                continue
             self.db.execute("DELETE FROM job_observation WHERE job=?", (job["id"],))
-            self.db.execute("DELETE FROM app_target WHERE job=?", (job["id"],))
             self.db.execute(
                 """UPDATE jobs SET attempts=attempts+1,notify_after=?,error=NULL WHERE id=?""",
                 (self.now + NOTIFY_DELAY, job["id"]),
             )
-            entry = {"job": job["id"], "task": job["task"], "kind": job["kind"], **profile}
-            if "scope" in task and job["kind"] != "report":
-                entry["scope"] = task["scope"]
-            if self.agent == "codex" and task["owner"] == GAMEOPS:
-                entry["owner"] = GAMEOPS
-            return entry
+            return {"job": job["id"], "task": job["task"], "kind": job["kind"], **profile}
         return None
 
-    def delivery_error(self, job_id, message):
-        self.db.execute(
-            "UPDATE jobs SET error=? WHERE id=? AND state='queued' AND agent=?",
-            (message[:300], job_id, self.agent),
-        )
-
-    def report_failed(self, job_id, token):
-        require(self.active(job_id, token)["kind"] == "report", "Expected a report")
-        self.db.execute("UPDATE jobs SET state='queued',token=NULL,expires=NULL WHERE id=?", (job_id,))
-
     def exhausted(self):
-        """Queued jobs that no receiver announces again. Only a manual claim or retry moves them."""
+        """External CLI jobs that exhausted their automatic attempts."""
         return self.rows(
             """SELECT id,agent,kind,error FROM jobs WHERE state='queued' AND attempts>=?
                AND (error IS NOT NULL OR notify_after<=?) ORDER BY rowid""",

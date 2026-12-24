@@ -27,19 +27,9 @@ $multi-agent:auto --plan 변경한 보상 로직을 여러 관점에서 검토�
 
 ### agent-bridge
 
-2.2.0부터 Claude Code, Codex, Antigravity의 데스크톱 앱이나 대화형 CLI에서 [현재 채팅으로 업무를 나누고 결과를 취합](plugins/agent-bridge/README.md#현재-채팅에서-업무-나누기)할 수 있습니다. 위임한 업무는 등록된 프로젝트에서 각 비대화형 CLI로 실행됩니다. 별도 수신 앱이나 GameOps가 필요 없습니다.
+Claude Code, Codex, Antigravity의 데스크톱 앱과 대화형 CLI에서 [업무를 나누고 현재 채팅으로 결과를 모읍니다](plugins/agent-bridge/README.md#현재-채팅에서-업무-나누기). 3.0.0부터 위임된 업무는 모두 비대화형 CLI로 실행합니다. “여기서 C”는 현재 채팅이 수행하고, 이름으로 지정한 에이전트는 별도 CLI에서 실행합니다.
 
-플러그인을 설치하고 앱을 다시 연 다음, 사용할 폴더의 Claude Code 대화에 아래 한 줄을 보냅니다. 세 앱의 플러그인 설치, 폴더 등록, 자동 수신 준비와 Claude 연결을 한 번에 진행하고 직접 할 일이 남으면 알려 줍니다.
-
-```text
-agent-bridge setup
-```
-
-연결 상태는 `agent-bridge doctor`로 확인합니다. 연결한 대화를 닫았다면 새 대화에서 `agent-bridge connect`를 보내 이어받습니다. [빠른 시작과 전체 문구](plugins/agent-bridge/README.md#빠른-시작)를 참고하세요.
-
-1.5.0부터 GameOps가 프로젝트의 상대 경로와 작업 범위를 전달하면 각 앱이 같은 폴더에서 파일과 Git 변경을 직접 확인합니다. 기존 파일 수정과 새 파일 생성은 변경안으로 검토한 뒤 승인하여 반영합니다. 원화 생성과 화면 QA는 별도의 교환 폴더를 사용합니다. 2.1.1에서는 구독 로그인과 API를 모두 지원하고 [계정과 사용량](plugins/agent-bridge/README.md#계정과-사용량-조회)을 `agent-bridge status`로 확인합니다. [에이전트별 CLI](plugins/agent-bridge/README.md#에이전트별-cli-모드)를 선택하고 실행 명령, 모델과 추론 강도를 지정할 수 있습니다. 데스크톱과 CLI는 실제 프로젝트에서 작업하고 같은 채팅에서도 요청별로 권한·모델·추론 강도를 바꿀 수 있습니다. 특정 파일만 허용하려면 `scope=files`를 지정합니다. 여러 로컬 프로젝트의 수신함과 권한을 분리하고 현재 작업 폴더에 맞는 프로젝트를 찾습니다. 세 앱 간 직접 위임에는 GameOps나 별도 API 키가 필요 없습니다.
-
-**새 프로젝트는 기본적으로 쓰기를 허용합니다.** 읽기 전용으로 등록하려면 `agent-bridge setup --read-only`를 보내세요. 기존 프로젝트는 [쓰기 권한 변경 방법](plugins/agent-bridge/README.md#프로젝트별-쓰기-권한)을 따라 수신 설정을 유지하면서 쓰기만 끄거나 켤 수 있습니다.
+[빠른 시작](plugins/agent-bridge/README.md#빠른-시작)에 따라 발신 플러그인을 설치하고 프로젝트를 등록하세요. `agent-bridge doctor`로 설치와 실행 경로를, `agent-bridge status`로 [계정과 사용량](plugins/agent-bridge/README.md#계정과-사용량-조회)을 확인합니다. [실행 명령](plugins/agent-bridge/README.md#실행-명령-설정)을 에이전트·모델별로 지정하고, 같은 채팅에서 요청마다 권한·모델·추론 강도를 변경할 수 있습니다. 새 프로젝트는 기본 쓰기 허용이며 [읽기 전용 설정](plugins/agent-bridge/README.md#프로젝트별-쓰기-권한)도 지원합니다.
 
 ### clean-architecture-ddd
 

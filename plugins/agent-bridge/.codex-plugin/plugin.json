@@ -1,6 +1,6 @@
 {
   "name": "agent-bridge",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "description": "Claude Code, Codex, Antigravity의 데스크톱 또는 대화형 CLI에서 업무를 나눠 비대화형 CLI로 실행하고 현재 채팅에서 결과와 근거를 취합합니다. 프로젝트별 설정, 요청별 권한·모델·추론 강도, 계정 사용량 조회와 GameOps 연동을 지원합니다.",
   "skills": "./skills/",
   "mcpServers": "./codex.mcp.json"

@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-from desktop import exclusive
+from locking import exclusive
 from receivers import ANSWER_SCHEMA, OUTPUT_SCHEMA, AppServer, codex_binary, lease_check, project_rules
 from store import (
     AGENTS,
@@ -511,7 +511,7 @@ def isolated_job(store, claim, binary, profile, context):
     exchange = context["owner"] == GAMEOPS and not context.get("project_ref")
     require(
         not (exchange and claim["kind"] == "implement" and names[-1].endswith(".png")),
-        "Native image generation requires Desktop or Codex",
+        "This isolated exchange requires native PNG output from Codex",
     )
     with tempfile.TemporaryDirectory() as tmp:
         cwd = Path(tmp).resolve()
@@ -653,22 +653,12 @@ def dispatch_cli(store):
     with exclusive(store.root, store.agent) as acquired:
         if not acquired:
             return False
-        entry = store.run("next_notice", cli=True)
+        entry = store.run("next_notice")
         if not entry:
             return False
         job_id = entry["job"]
-        claim = store.run("claim_task", job_id=job_id, cli=True)
+        claim = store.run("claim_task", job_id=job_id)
         if "token" not in claim:
-            return True
-        receipt = {"job_id": job_id, "token": claim["token"]}
-        if claim["kind"] == "report":
-            print(
-                json.dumps(
-                    {"agent": store.agent, "report": entry["task"], "state": claim["context"]["state"]}
-                ),
-                flush=True,
-            )
-            store.run("submit_result", **receipt, status="done", summary="Report available via status")
             return True
         return run_claim(store, claim)
 
@@ -703,16 +693,15 @@ def run_claim(store, claim):
 def watch(root, agent, once):
     with contextlib.closing(Store(root, "codex")) as store:
         info = store.run("list_agents")
-        require(info["automatic"], "Enable --auto or --desktop first")
-        agents = [a for a in store.run("cli_modes") if not agent or a == agent]
-        require(agents, "Select CLI mode for the receiver first")
+        require(info["automatic"], "Enable --auto for the external queue first")
+        agents = [agent] if agent else AGENTS
     stop = threading.Event()
 
     def worker(name):
         with contextlib.closing(Store(root, name)) as store:
             while not stop.is_set():
                 try:
-                    if name not in store.run("cli_modes") or not store.config["automatic"]:
+                    if not store.run("list_agents")["automatic"]:
                         return
                     sent = dispatch_cli(store)
                 except RegistrationEnded:

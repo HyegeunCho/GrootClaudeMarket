@@ -5,14 +5,12 @@ import datetime
 import os
 import sys
 import unittest
-import uuid
 from unittest.mock import patch
 
 import test_subscription as fixture
 import accounts
 import subscription as cli
 import usage_panel
-from desktop import claude_hook
 from protocol import call
 
 
@@ -25,7 +23,7 @@ class Accounts(fixture.Fixture):
         self.fake("codex", "codex")
         self.fake("antigravity", "agy")
         self.fake("claude", "claude")
-        self.codex.run("set_mode", mode="cli", model="test-model", effort="high")
+        self.codex.run("set_defaults", model="test-model", effort="high")
         self.stack.enter_context(patch.object(cli, "agy_settings", return_value={}))
         self.stack.enter_context(patch.dict(os.environ, HOME=str(self.home)))
         for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
@@ -34,7 +32,7 @@ class Accounts(fixture.Fixture):
     def configure(self, **fields):
         cli.config_path("claude").write_text(json.dumps({"command": str(self.home / "claude"), **fields}))
 
-    def test_status_cli_mcp_and_hook_do_not_start_turns_or_return_personal_data(self):
+    def test_status_cli_mcp_and_text_do_not_start_turns_or_return_personal_data(self):
         self.fake("claude", "claude-example-api")
         self.configure(also_check=[str(self.home / "claude-example-api")])
         cli_status = self.command("status", "--json")
@@ -58,21 +56,12 @@ class Accounts(fixture.Fixture):
         self.assertEqual(rows["codex"]["limits"][0]["remaining_percent"], 88)
         self.assertEqual([w["remaining_percent"] for w in rows["agy"]["limits"]], [80, 80])
         self.assertIs(rows["agy"]["credit_overage"], False)
-        hook = claude_hook(
-            {
-                "session_id": str(uuid.uuid4()),
-                "cwd": str(self.root),
-                "prompt": "agent-bridge status",
-                "hook_event_name": "UserPromptSubmit",
-            }
-        )
-        self.assertEqual(hook["decision"], "block")
-        self.assertIn("데스크톱 계정 확인 불가", hook["reason"])
-        self.assertIn("잔액 42.75 credits", hook["reason"])
-        self.assertIn("잔액 0.00 credits", hook["reason"])
-        self.assertIn("주간 잔여 83.00%", hook["reason"])
+        rendered = accounts.text(mcp_status)
+        self.assertIn("잔액 42.75 credits", rendered)
+        self.assertIn("잔액 0.00 credits", rendered)
+        self.assertIn("주간 잔여 83.00%", rendered)
         for sensitive in ("private@", "secret-id", "Signed in as fake", "upgrade_uri", "Ignoring all other"):
-            self.assertNotIn(sensitive, json.dumps([cli_status, mcp_status, hook]))
+            self.assertNotIn(sensitive, json.dumps([cli_status, mcp_status, rendered]))
         for log in self.home.glob("*.log"):
             for line in log.read_text().splitlines():
                 if "--print" in json.loads(line):
@@ -88,7 +77,7 @@ class Accounts(fixture.Fixture):
         log = self.fake("claude", "claude-example-api")
         path = str(self.home / "claude-example-api")
         self.configure(models={"opus": {"command": path}}, also_check=[path])
-        self.claude.run("set_mode", mode="cli", model="sonnet", effort="medium")
+        self.claude.run("set_defaults", model="sonnet", effort="medium")
         self.request(model="opus")
         cli.dispatch_cli(self.claude)
         report = accounts.status(self.root)
@@ -149,7 +138,7 @@ class Accounts(fixture.Fixture):
     def test_api_does_not_require_subscription_limits_or_oauth_models(self):
         self.fake("codex", "api-codex")
         log = self.fake("antigravity", "apikey")
-        self.agy.run("set_mode", mode="cli", model="gemini-api-special", effort="high")
+        self.agy.run("set_defaults", model="gemini-api-special", effort="high")
         report = accounts.status(self.root)
         for row in report["accounts"]:
             if row["agent"] in ("antigravity", "codex"):

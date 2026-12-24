@@ -17,6 +17,10 @@ for line in sys.stdin:
     if "method" not in msg:
         assert msg.get("error") and msg["id"] == "no-escalation"
         outcome = {"status": "done", "summary": "검사 완료", "evidence": "Game.cs line 1"}
+        if data.get("request", "").startswith("sum:"):
+            key = data["request"].split(":")[1]
+            values = json.loads(Path("work.json").read_text())[key]
+            outcome.update(summary=str(sum(values)), evidence=f"codex:{key}:{os.getpid()}")
         if data.get("owner") == "gameops" and not writer:
             outcome["answer"] = '{"message":"받았습니다"}'
         send(
@@ -33,8 +37,8 @@ for line in sys.stdin:
     if method == "initialized":
         continue
     params = msg["params"]
-    if os.environ.get("DESKTOP_LOG"):
-        with open(os.environ["DESKTOP_LOG"], "a") as log:
+    if os.environ.get("CODEX_RPC_LOG"):
+        with open(os.environ["CODEX_RPC_LOG"], "a") as log:
             print(json.dumps([method, params]), file=log)
     if method == "initialize":
         assert "--forced-login-method" not in sys.argv
@@ -49,16 +53,11 @@ for line in sys.stdin:
             "planType": "plus", "primary": {"usedPercent": 12, "windowDurationMins": 300},
             "credits": {"hasCredits": True, "unlimited": False, "balance": "42.75"}
         }})
-    elif method in ("thread/start", "thread/resume"):
+    elif method == "thread/start":
         assert params["modelProvider"] == "openai" and params["approvalPolicy"] == "never"
         writer = (os.environ.get("FAKE_JOB") == "implement" or
                   "Run the requested tests." in params["developerInstructions"])
-        if method == "thread/resume":
-            assert params["threadId"] == "t" and "ephemeral" not in params and "cwd" not in params
-        else:
-            assert params["ephemeral"] == (
-                "DESKTOP_LOG" not in os.environ or "model" in params or "FAKE_GAMEOPS" in os.environ
-            )
+        assert params["ephemeral"] is True
         assert params["sandbox"] == ("workspace-write" if writer else "read-only")
         send(
             id=msg["id"],
@@ -71,9 +70,6 @@ for line in sys.stdin:
                 "sandbox": {"type": "workspaceWrite" if writer else "readOnly", "networkAccess": False},
             },
         )
-    elif method == "thread/name/set":
-        assert params["threadId"] == "t" and params["name"].startswith("Agent Bridge")
-        send(id=msg["id"], result={})
     elif method == "model/list":
         if params["cursor"] is None:
             send(id=msg["id"], result={"data": [], "nextCursor": "next"})
@@ -95,7 +91,7 @@ for line in sys.stdin:
             if writer:
                 Path(data["files"][1]).write_text('{"value":42}')
         else:
-            assert data["files"] in (["Game.cs"], [])
+            assert data["files"] in (["Game.cs"], ["work.json"], [])
         if data.get("current_job", {}).get("permission") == "test":
             Path("test.out").write_text("tested")
         elif writer and data.get("owner") != "gameops":

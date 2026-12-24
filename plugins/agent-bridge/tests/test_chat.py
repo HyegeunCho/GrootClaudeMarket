@@ -1,19 +1,13 @@
 """Normal chat MCP transport, with isolated CLI peers and no external service calls."""
-import json
-import os
-import sys
 import threading
-import unittest
-from pathlib import Path
 from unittest.mock import patch
 
-from test_delivery import Endpoint
 from test_gameops import PNG
-from test_subscription import Fixture, PLUGIN
+from test_subscription import Fixture
 import subscription
 from chat import Chat
 from protocol import call
-from store import AGENTS, register, verify_png
+from store import AGENTS, verify_png
 
 
 def assignment(agent, **options):
@@ -29,34 +23,6 @@ class ChatTests(Fixture):
     def send(self, name, sender="claude", **args):
         return call(sender, name, dict(project=str(self.root), **args), chat=self.runtime)
 
-    @unittest.skipIf(os.name == "nt", "POSIX executable fixtures")
-    def test_all_three_packaged_mcp_clients_collect_three_cli_results(self):
-        register(self.root, automatic=False)
-        for name in AGENTS:
-            binary = self.home / name
-            fixture = "fake_codex.py" if name == "codex" else "fake_subscription.py"
-            binary.write_text("#!" + sys.executable + "\n" + Path(__file__).with_name(fixture).read_text())
-            binary.chmod(0o700)
-            subscription.config_path(name).write_text(json.dumps({"command": str(binary)}))
-        tasks = [assignment("antigravity", model="gemini-test", effort="high"),
-                 assignment("claude", model="opus", effort="medium"),
-                 assignment("codex", model="test-model", effort="high")]
-        for sender in AGENTS:
-            client = Endpoint(self.stack, self.root, os.environ.copy(), PLUGIN, sender)
-            self.assertTrue(client.call("list_agents")["groups"])
-            group = client.call("request_group", tasks=tasks)
-            self.assertEqual(group["execution"], "cli")
-            reply = client.call("wait_for_group", group_id=group["group_id"], seconds=6)
-            self.assertEqual(reply["state"], "done", reply)
-            self.assertEqual([t["label"] for t in reply["tasks"]], [t["label"] for t in tasks])
-            self.assertEqual([t["jobs"][0]["result"]["summary"] for t in reply["tasks"]],
-                             ["gemini-test", "opus", "검사 완료"])
-            for task in reply["tasks"]:
-                self.assertEqual(task["owner"], sender)
-                self.assertEqual(len(task["jobs"]), 1)
-                self.assertEqual(task["jobs"][0]["mode"], "cli")
-            self.assertEqual(client.call("check_inbox")["jobs"], [])
-
     def test_validation_before_dispatch_and_no_desktop_steal(self):
         items = [assignment("codex"), assignment("antigravity", permission="edit")]
         for invalid in [items, [items[0], items[0]], [dict(items[0], extra=True)],
@@ -67,7 +33,6 @@ class ChatTests(Fixture):
         self.assertFalse(list((self.root / ".agent-bridge").glob("*/request.md")))
         group = self.claude.run("request_group", tasks=items[:1])
         job = group["tasks"][0]["jobs"][0]
-        self.assertEqual(self.codex.run("check_inbox")["jobs"], [])
         with self.assertRaises(ValueError):
             self.codex.run("claim_task", job_id=job["id"])
         self.assertIsNone(self.codex.run("next_notice"))
