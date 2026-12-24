@@ -17,7 +17,7 @@ import doctor
 import subscription as cli
 from locking import exclusive
 from protocol import call
-from store import Store, register
+from store import Store, db_path, projects, register
 
 BRIDGE = [sys.executable, "-I", "-B", str(PLUGIN / "scripts/bridge.py")]
 
@@ -362,6 +362,87 @@ class Process(Fixture):
         self.assertEqual(len(log.read_text().splitlines()), 2)
         self.assertEqual(self.codex.run("get_status", task_id=task["id"])["state"], "done")
         self.assertEqual(self.file.read_text(encoding="utf8"), "원본")
+
+    def test_project_sandbox_is_off_by_default_and_applies_to_every_agent(self):
+        """The CLI peers check the matching flags, so every combination must reach done."""
+        self.assertFalse(self.codex.run("list_agents")["sandbox"])
+        self.fake("claude", "claude")
+        self.fake("antigravity", "agy")
+        self.fake("codex", "codex")
+        self.agy.run("set_defaults", model="gemini-test", effort="high")
+        self.claude.run("set_defaults", model="sonnet", effort="high")
+        for enabled in (False, True):
+            if enabled:
+                self.assertTrue(self.command("permissions", "--sandbox")["sandbox"])
+            for store in (self.claude, self.agy, self.codex):
+                for kind, permission in (("analysis", "read"), ("qa", "test"), ("implement", "edit")):
+                    task = self.request(to=store.agent, kind=kind, permission=permission, files=[])
+                    cli.dispatch_cli(store)
+                    state = self.codex.run("get_context", task_id=task["id"])
+                    self.assertEqual(state["state"], "done", (enabled, store.agent, permission, state["jobs"][0]))
+
+    def test_sandbox_setting_is_explicit_visible_and_survives_registration(self):
+        self.assertEqual(subprocess.run(BRIDGE + ["permissions", "--project", str(self.root)],
+                                        capture_output=True, timeout=12).returncode, 2)
+        result = self.command("permissions", "--sandbox", "--read-only")
+        self.assertEqual((result["sandbox"], result["allow_write"]), (True, False))
+        self.assertTrue(self.command("permissions", "--allow-write")["allow_write"])
+        self.assertTrue(self.command("status", "--local")["sandbox"])
+        self.assertIn("샌드박스 켜짐", doctor.text(doctor.diagnose(self.root)))
+        listed = json.loads(subprocess.check_output(BRIDGE + ["projects"], timeout=12))["projects"]
+        self.assertEqual([p["sandbox"] for p in listed], [True])
+        self.codex.run("unregister")
+        register(self.root)
+        self.assertTrue(self.store("codex").run("list_agents")["sandbox"])
+        self.assertFalse(self.command("permissions", "--no-sandbox")["sandbox"])
+        with self.assertRaises(ValueError):
+            call("claude", "set_sandbox", {"project": str(self.root), "enabled": False})
+
+    def test_registry_lists_projects_from_before_the_sandbox_setting(self):
+        with contextlib.closing(sqlite3.connect(db_path(self.root))) as db, db:
+            db.execute("DROP TABLE project_sandbox")
+        self.assertEqual([p["sandbox"] for p in projects()["projects"]], [False])
+        self.assertFalse(self.store("codex").run("list_agents")["sandbox"])
+
+    def test_antigravity_discovery_can_use_a_read_only_shell(self):
+        self.fake("antigravity", "agy")
+        self.agy.run("set_defaults", model="gemini-test", effort="high")
+        discover = call("gameops", "request_task", {
+            "project": str(self.root), "to": "antigravity", "kind": "analysis", "project_ref": "discover",
+            "files": [], "request": "discover", "client_id": "8" * 32})
+        cli.dispatch_cli(self.agy)
+        self.assertEqual(self.codex.run("get_status", task_id=discover["id"])["state"], "done")
+
+    def test_antigravity_missing_result_reports_the_likely_cause(self):
+        self.fake("antigravity", "unanswered")
+        self.agy.run("set_defaults", model="gemini-test", effort="high")
+        task = self.request(to="antigravity")
+        cli.dispatch_cli(self.agy)
+        context = self.codex.run("get_context", task_id=task["id"])
+        self.assertEqual(context["state"], "blocked")
+        self.assertIn("tool that needs approval", context["jobs"][0]["result"]["evidence"])
+
+    def test_claude_denied_tool_keeps_result_and_is_reported(self):
+        self.fake("claude", "claude")
+        task = self.request(model="sonnet", effort="high")
+        cli.dispatch_cli(self.claude)
+        context = self.codex.run("get_context", task_id=task["id"])
+        self.assertEqual(context["state"], "done")
+        self.assertEqual(context["jobs"][0]["result"]["summary"], "sonnet")
+        status = self.codex.run("get_status", task_id=task["id"])
+        self.assertEqual(status["jobs"][0]["observed"]["denied_tools"], ["Bash"])
+        self.assertNotIn("never-log", json.dumps([context, status]))
+        task = self.request(kind="implement", model="sonnet", effort="high", files=[])
+        cli.dispatch_cli(self.claude)
+        status = self.codex.run("get_status", task_id=task["id"])
+        self.assertEqual(status["state"], "done")
+        self.assertNotIn("denied_tools", status["jobs"][0]["observed"])
+
+    def test_claude_execution_error_is_still_blocked(self):
+        self.fake("claude", "failed")
+        task = self.request(model="sonnet", effort="high")
+        cli.dispatch_cli(self.claude)
+        self.assertEqual(self.codex.run("get_status", task_id=task["id"])["state"], "blocked")
 
     def test_ephemeral_codex_plan(self):
         self.fake("codex", "codex")

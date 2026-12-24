@@ -48,6 +48,9 @@ OBSERVATIONS = """CREATE TABLE IF NOT EXISTS job_observation(
  job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, session TEXT, observed TEXT, seen INTEGER)"""
 JOB_AUTH = """CREATE TABLE IF NOT EXISTS job_auth(
  job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, command TEXT, auth TEXT, checked INTEGER)"""
+# No row means the default: edit and test tasks run without a CLI sandbox.
+SANDBOX = """CREATE TABLE IF NOT EXISTS project_sandbox(
+ id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL)"""
 CHAT_TASKS = """CREATE TABLE IF NOT EXISTS chat_tasks(
  task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
  group_id TEXT NOT NULL, label TEXT NOT NULL, generation TEXT NOT NULL, png_output TEXT,
@@ -153,6 +156,9 @@ def projects(fixed=None):
                         "automatic": bool(row["automatic"]),
                         "execution": "cli",
                         "allow_write": bool(row["writable"]),
+                        "sandbox": "project_sandbox" in tables and bool(
+                            con.execute("SELECT 1 FROM project_sandbox WHERE enabled=1").fetchone()
+                        ),
                         "recent_workers": [r[0] for r in active],
                     }
                 )
@@ -163,7 +169,7 @@ def projects(fixed=None):
 
 def upgrade(con):
     for schema in (REGISTRATION, OPTIONS, CLI_MODES, CLI_GUARD, POLICIES, OBSERVATIONS,
-                   JOB_AUTH, POLICY_GUARD, CHAT_TASKS, CHAT_GUARD, *SCHEMAS):
+                   JOB_AUTH, POLICY_GUARD, SANDBOX, CHAT_TASKS, CHAT_GUARD, *SCHEMAS):
         con.execute(schema)
     # Keep 2.x data readable. Never silently replay a task originally sent to an app.
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -477,6 +483,7 @@ class Store(Work):
                 raise RegistrationEnded("Project was unregistered. Reopen the project after registration.")
             self.config = self.one("SELECT * FROM settings WHERE id=1")
             require(self.config["root"] == str(self.root), "Project registration mismatch")
+            self.config["sandbox"] = bool(self.rows("SELECT 1 FROM project_sandbox WHERE enabled=1"))
             # Never perform incidental retention or recovery during a memory lookup or deletion preview.
             if method in MEMORY_TOOLS:
                 return getattr(self, method)(**args)
@@ -500,6 +507,12 @@ class Store(Work):
         require(type(writable) is bool, "Choose --read-only or --allow-write")
         self.db.execute("UPDATE settings SET writable=? WHERE id=1", (writable,))
         return {"project": str(self.root), "allow_write": writable}
+
+    def set_sandbox(self, enabled):
+        require(type(enabled) is bool, "Choose --sandbox or --no-sandbox")
+        self.db.execute("INSERT OR REPLACE INTO project_sandbox VALUES(1,?)", (enabled,))
+        return {"project": str(self.root), "sandbox": enabled,
+                "applies_to": "Edit and test tasks started from now on"}
 
     def unregister(self):
         require(
@@ -561,6 +574,7 @@ class Store(Work):
             "project_protocol": 1,
             "automatic": bool(self.config["automatic"]),
             "allow_write": bool(self.config["writable"]),
+            "sandbox": self.config["sandbox"],
             "agents": {
                 a: self.rows(
                     """SELECT p.channel,p.seen,EXISTS(
@@ -1026,6 +1040,7 @@ class Store(Work):
             "token": token,
             "expires": self.now + LEASE,
             **profile,
+            "sandbox": self.config["sandbox"],
             "context": context,
         }
 

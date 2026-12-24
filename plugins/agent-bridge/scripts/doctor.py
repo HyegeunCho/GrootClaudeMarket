@@ -23,7 +23,7 @@ def inspect(root):
                     "action": f"{name} 실행 명령을 확인하세요. {subscription.config_path(name)}"}
         agents[name] = {**profile, **item, "failed": [job for job in failures if job["agent"] == name]}
     return {"project": str(root), "registered": True, "execution": "cli",
-            "allow_write": info["allow_write"], "agents": agents}
+            "allow_write": info["allow_write"], "sandbox": info["sandbox"], "agents": agents}
 
 
 def diagnose(root=None):
@@ -63,7 +63,8 @@ def text(report):
         if not project["registered"]:
             lines.append("  미등록 · bridge.py init으로 등록하세요.")
             continue
-        lines.append("  쓰기 허용" if project["allow_write"] else "  읽기 전용")
+        lines.append(("  쓰기 허용" if project["allow_write"] else "  읽기 전용")
+                     + " · 샌드박스 " + ("켜짐" if project["sandbox"] else "꺼짐"))
         for agent, item in project["agents"].items():
             lines.append(f"  {agent} · {item['command'] or item['action']}")
     lines.append("실행 파일 유무만 확인했습니다. 계정과 한도는 agent-bridge status에서 확인하세요.")

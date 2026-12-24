@@ -23,12 +23,17 @@ def codex_binary():
     )
 
 
-def project_rules(permission):
+def project_rules(permission, sandbox=False):
     purpose = {
         "read": "Read only. Use searches, read-only Git and inspection tools. Do not write any files.",
         "test": "Run the requested tests. Allow only necessary test outputs and caches. Never edit source or configuration.",
         "edit": "Explore, create and edit relevant files, run checks and preserve unrelated changes.",
     }
+    if permission != "read" and not sandbox:
+        purpose[permission] += (
+            " Commands run without a sandbox. Keep changes inside this project, except tool caches and "
+            "dependencies that the task needs."
+        )
     return (
         "Work directly in this registered project. Discover relevant files yourself. Listed files are "
         "starting points, not an allowlist. Follow project rules. Use native tools, shell, skills and MCP "
@@ -200,10 +205,12 @@ class AppServer:
         return {"auth": "subscription" if plan in plans and plan != "free" else "oauth",
                 "provider": "chatgpt", "plan": plan if plan in plans else None}
 
-    def open_thread(self, root, kind, *, model=None, project_permission=None):
+    def open_thread(self, root, kind, *, model=None, project_permission=None, sandbox=True):
         writable = kind == "implement" or project_permission == "test"
+        # Only project-wide edit and test tasks can leave the sandbox. Reading stays enforced.
+        full = project_permission in ("edit", "test") and not sandbox
         if project_permission:
-            instruction = "You are Agent Bridge's " + kind + " worker. " + project_rules(project_permission)
+            instruction = "You are Agent Bridge's " + kind + " worker. " + project_rules(project_permission, sandbox)
         else:
             instruction = (
                 "You are Agent Bridge's " + kind + " worker. "
@@ -223,8 +230,8 @@ class AppServer:
                 "approvalPolicy": "never",
                 **({"model": model} if model else {}),
                 "modelProvider": "openai",
-                "sandbox": "workspace-write" if writable else "read-only",
-                "config": {"sandbox_workspace_write.network_access": False,
+                "sandbox": "danger-full-access" if full else "workspace-write" if writable else "read-only",
+                "config": {**({} if full else {"sandbox_workspace_write.network_access": False}),
                            **({} if project_permission else {"web_search": "disabled"})},
                 "developerInstructions": (
                     instruction
@@ -255,7 +262,7 @@ class AppServer:
         require(
             thread["modelProvider"] == "openai"
             and Path(thread["cwd"]).resolve() == root
-            and policy["type"] == ("workspaceWrite" if writable else "readOnly")
+            and policy["type"] == ("dangerFullAccess" if full else "workspaceWrite" if writable else "readOnly")
             and not policy.get("networkAccess"),
             "Unexpected Codex sandbox",
         )

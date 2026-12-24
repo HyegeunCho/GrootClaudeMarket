@@ -69,7 +69,10 @@ for line in sys.stdin:
                   "Agent Bridge's implement worker." in params["developerInstructions"] or
                   "Run the requested tests." in params["developerInstructions"])
         assert params["ephemeral"] is True
-        assert params["sandbox"] == ("workspace-write" if writer else "read-only")
+        full = "Commands run without a sandbox" in params["developerInstructions"]
+        assert writer or not full
+        assert params["sandbox"] == ("danger-full-access" if full else "workspace-write" if writer else "read-only")
+        assert ("sandbox_workspace_write.network_access" in params["config"]) != full
         send(
             id=msg["id"],
             result={
@@ -78,7 +81,8 @@ for line in sys.stdin:
                 "approvalPolicy": "never",
                 "thread": {"id": os.environ.get("FAKE_TID", "t"), "ephemeral": params.get("ephemeral", False)},
                 "cwd": os.environ.get("FAKE_ROOT", str(Path.cwd())),
-                "sandbox": {"type": "workspaceWrite" if writer else "readOnly", "networkAccess": False},
+                "sandbox": {"type": "dangerFullAccess"} if full else
+                           {"type": "workspaceWrite" if writer else "readOnly", "networkAccess": False},
             },
         )
     elif method == "model/list":

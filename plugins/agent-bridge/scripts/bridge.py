@@ -91,11 +91,16 @@ def main():
         "--auto", action="store_true", help="Enable polling for the external CLI queue"
     )
     permissions = commands.add_parser(
-        "permissions", help="Change the project write policy"
+        "permissions", help="Change the project write policy or the CLI sandbox"
     )
     permissions.add_argument("--project", default=".")
+    isolation = permissions.add_mutually_exclusive_group()
+    isolation.add_argument("--sandbox", action="store_true", default=None,
+                           help="Block writes outside the project and network access in edit and test tasks")
+    isolation.add_argument("--no-sandbox", dest="sandbox", action="store_false",
+                           help="Run edit and test tasks without a sandbox (default)")
     for command in (init, permissions, setup):
-        access = command.add_mutually_exclusive_group(required=command is permissions)
+        access = command.add_mutually_exclusive_group()
         access.add_argument(
             "--read-only",
             dest="allow_write",
@@ -134,6 +139,8 @@ def main():
         if name == "retry":
             sub.add_argument("job", nargs="?", help="Default: every job whose delivery failed")
     args = parser.parse_args()
+    if args.command == "permissions" and args.allow_write is None and args.sandbox is None:
+        permissions.error("choose --read-only, --allow-write, --sandbox or --no-sandbox")
     os.umask(0o077)
     return execute(args)
 
@@ -218,7 +225,12 @@ def execute(args):
         if args.command == "defaults":
             return store.run("set_defaults", model=args.model, effort=args.effort)
         if args.command == "permissions":
-            return store.run("set_write_access", writable=args.allow_write)
+            result = {}
+            if args.allow_write is not None:
+                result.update(store.run("set_write_access", writable=args.allow_write))
+            if args.sandbox is not None:
+                result.update(store.run("set_sandbox", enabled=args.sandbox))
+            return result
         if args.command == "unregister":
             return store.run("unregister")
         if args.command == "resolve":

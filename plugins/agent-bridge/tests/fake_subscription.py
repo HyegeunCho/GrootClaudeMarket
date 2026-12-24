@@ -131,8 +131,25 @@ else:
                 {"type": "thinking", "thinking": "never-log"},
                 {"type": "tool_use", "name": "Read", "input": {"file_path": "Game.cs", "secret": "never-log"}}]})
         else:
-            send(event="init", init={"model": model, "permission_mode": "request-review"})
+            send(event="init", init={"model": model, "permission_mode": settings["toolPermission"]})
             send(event="tool_call", tool_call={"name": "read_file", "args": "never-log"})
+    denials = []
+    if context.get("scope") == "project" or context.get("project_ref") == "discover":
+        # Real workers often probe with a shell command, whatever the task says.
+        rules = settings.get("permissions", {})
+        if is_claude:
+            allowed = args[args.index("--allowedTools") + 1].split(",") if "--allowedTools" in args else []
+            if "sandbox" not in settings and "Bash" not in allowed:
+                denials = [{"tool_name": "Bash", "tool_input": {"command": "never-log"}}]
+        elif "command(*)" not in rules["allow"] and not (
+            settings["toolPermission"] == "proceed-in-sandbox" and "--sandbox" in args
+        ):
+            # agy 1.6.4 rejects an unanswered review and ends the turn: SUCCESS without structured_output.
+            if "work" not in context:
+                send(event="init", init={"model": model, "permission_mode": settings["toolPermission"]})
+            send(event="step_update", step_update={"state": "ERROR", "step_type": "tool", "tool_name": "run_command"})
+            send(event="result", result={"status": "SUCCESS", "response": ""})
+            sys.exit()
     if context.get("project_ref") == "discover":
         assert "read-only GameOps discovery" in body and kind != "implement"
         assert (
@@ -141,19 +158,27 @@ else:
         assert Path("Game.cs").is_file()
     elif context.get("scope") == "project":
         permission = context["current_job"]["permission"]
+        sandbox = context["current_job"].get("sandbox")
+        assert (sandbox is None) == (permission == "read")
+        assert ("Commands run without a sandbox" in body) == (sandbox is False)
         assert "Discover relevant files" in body
         assert "--disable-slash-commands" not in args
         if is_claude:
             assert not {"--safe-mode", "--restricted", "--strict-mcp-config", "--tools"}.intersection(args)
             assert ("--disallowedTools" in args) == (permission != "edit")
-            assert ("sandbox" in settings) == (permission in ("edit", "test"))
+            assert ("sandbox" in settings) == bool(sandbox)
+            assert ("--allowedTools" in args) == (sandbox is False)
             if "sandbox" in settings:
                 assert settings["sandbox"]["allowUnsandboxedCommands"] is False
         else:
-            assert "--sandbox" in args
-            assert "command(*)" not in settings["permissions"]["deny"]
-            assert "mcp(*)" not in settings["permissions"]["deny"]
-            assert ("write_file(*)" in settings["permissions"]["deny"]) == (permission != "edit")
+            rules = settings["permissions"]
+            assert "mcp(*)" not in rules["deny"]
+            # A command rule also approves commands outside the sandbox, so never combine them.
+            assert ("--sandbox" in args) == (sandbox is not False)
+            assert ("command(*)" in rules["allow"]) == (sandbox is False)
+            assert ("write_file(*)" in rules["deny"]) == (permission == "read" or (permission, sandbox) == ("test", False))
+            if permission == "test" and "--sandbox" in args:
+                assert "write_file(*)" not in rules["deny"], "agy makes the whole sandbox read-only"
         assert Path("unlisted.txt").read_text() == "private"
         if permission == "edit":
             Path("Game.cs").write_text("수정", encoding="utf8")
@@ -228,8 +253,13 @@ else:
         result["token"] = "invalid"
     if is_claude:
         actual = "claude-opus-5" if "mismatch" in binary.name else "claude-" + model + "-5"
-        send(subtype="success", is_error=False, modelUsage={actual: {}}, structured_output=result)
+        failed = "failed" in binary.name
+        send(subtype="error_during_execution" if failed else "success", is_error=failed,
+             modelUsage={actual: {}}, permission_denials=denials, structured_output=result)
     else:
         if "work" not in context:
-            send(event="init", init={"model": model, "permission_mode": "request-review"})
-        send(event="result", result={"status": "SUCCESS", "structured_output": result})
+            send(event="init", init={"model": model, "permission_mode": settings["toolPermission"]})
+        if "unanswered" in binary.name:
+            send(event="result", result={"status": "SUCCESS", "response": ""})
+        else:
+            send(event="result", result={"status": "SUCCESS", "structured_output": result})

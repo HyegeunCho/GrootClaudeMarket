@@ -187,7 +187,7 @@ class ProjectWorkers(fixture.Fixture):
             self.assertEqual(self.codex.run("get_status", task_id=task["id"])["state"], "done")
         events = [json.loads(line) for line in log.read_text().splitlines()]
         threads = [args for method, args in events if method in ("thread/start", "thread/resume")]
-        self.assertEqual([t["sandbox"] for t in threads], ["workspace-write", "read-only"])
+        self.assertEqual([t["sandbox"] for t in threads], ["danger-full-access", "read-only"])
         for thread in threads:
             self.assertIn("Discover relevant files", thread["developerInstructions"])
             self.assertNotIn("Never use MCP", thread["developerInstructions"])
