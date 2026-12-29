@@ -122,6 +122,8 @@ for line in sys.stdin:
         if os.environ.get("FAKE_REROUTE"):
             send(method="model/rerouted", params={"threadId": "t", "turnId": "turn"})
         send(id=msg["id"], result={"turn": {"id": "turn"}})
+        if data.get("request") == "hang":
+            continue
         send(method="item/commandExecution/requestApproval", id="no-escalation", params={})
     else:
         raise AssertionError(method)

@@ -1,10 +1,12 @@
 """Headless Codex App Server transport and CLI worker contracts."""
 
+import contextlib
 import functools
 import json
 import os
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -97,8 +99,38 @@ ANSWER_SCHEMA = {
 }
 
 
+def stop_tree(process):
+    """Kill a CLI and every command it started. Shell tools often run in their own process group."""
+    if os.name == "nt":
+        taskkill = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/taskkill.exe"
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run([str(taskkill), "/F", "/T", "/PID", str(process.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    else:
+        children = {}
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=5)
+            for line in listing.stdout.splitlines():
+                pid, parent = map(int, line.split())
+                children.setdefault(parent, []).append(pid)
+        tree = [process.pid]
+        for pid in tree:
+            tree.extend(children.get(pid, []))
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            if os.getpgid(process.pid) == process.pid:
+                os.killpg(process.pid, signal.SIGKILL)
+        for pid in tree[1:]:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+    process.kill()
+
+
+# External queue jobs keep one fixed lease (store.LEASE), so they must end before it does.
+QUEUE_LIMIT = 1200
+
+
 class AppServer:
-    def __init__(self, executable, root, timeout=1200, *, env=None):
+    def __init__(self, executable, root, timeout=QUEUE_LIMIT, *, env=None, inherit=()):
         self.root = root
         if env is None:
             env = {k: v for k, v in os.environ.items()
@@ -111,6 +143,7 @@ class AppServer:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            pass_fds=inherit,
         )
         self.end = time.monotonic() + timeout
         self.events = queue.Queue()
@@ -139,7 +172,7 @@ class AppServer:
         try:
             self.process.wait(timeout=3)
         except subprocess.TimeoutExpired:
-            self.process.kill()
+            stop_tree(self.process)
             self.process.wait()
         self.reader.join(2)
         self.process.stdout.close()
@@ -157,7 +190,7 @@ class AppServer:
                         self.send({"id": self.counter, "method": "turn/interrupt", "params": self.running_turn})
                     raise ValueError("Job stopped or permission revoked. Inspect partial edits.")
                 self.next_check = time.monotonic() + 1
-            remaining = self.end - time.monotonic()
+            remaining = self.end - time.monotonic() if self.end else 1
             if remaining <= 0:
                 raise TimeoutError("Codex timeout")
             try:
@@ -189,7 +222,7 @@ class AppServer:
                 notifications.append(event)
 
     def initialize(self):
-        self.rpc("initialize", {"clientInfo": {"name": "agent_bridge", "version": "3.3.1"}})
+        self.rpc("initialize", {"clientInfo": {"name": "agent_bridge", "version": "3.3.2"}})
         self.send({"method": "initialized"})
         account = self.rpc("account/read", {"refreshToken": False}).get("account")
         require(account and account.get("type") in ("chatgpt", "apiKey", "chatgptAuthTokens"),
@@ -322,6 +355,9 @@ class AppServer:
             notifications=early,
         )["turn"]["id"]
         self.running_turn = {"threadId": tid, "turnId": turn}
+        if self.progress:
+            # Chat work renews its lease. It ends when the turn does, or when the sender stops it.
+            self.end = None
         early.reverse()
         final = None
         while True:

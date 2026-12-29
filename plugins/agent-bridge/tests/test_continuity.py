@@ -1,6 +1,7 @@
 """Long-lived project context, isolation, migration, and retention. No provider access."""
 
 import json
+import shutil
 import time
 from unittest.mock import patch
 
@@ -8,7 +9,7 @@ from test_allocation_cases import OfflineCatalog
 from test_subscription import Fixture
 from test_work import task
 from store import DAY, register
-from continuity import merge
+from continuity import compact, merge
 
 
 class MemoryHandoff(OfflineCatalog):
@@ -137,11 +138,85 @@ class MemoryStore(Fixture):
     def test_automatic_summary_masks_common_credential_formats(self):
         record = {"summary": "Authorization: Bearer should_hide_header",
                   "evidence": 'OPENAI_API_KEY=should_hide_env and "token": "should hide json"',
-                  "continuity": {"goal": "keep this", "brief": "basic should_hide_auth",
+                  "continuity": {"goal": "keep this", "brief": "basic c2hvdWxkOmhpZGU=",
                                  "next_steps": "-----BEGIN PRIVATE KEY-----"}}
         memory = merge({}, [record], "done", [], "t", 1)
         self.assertNotIn("should", json.dumps(memory))
+        self.assertEqual(memory["brief"], "[redacted]")
         self.assertIn("keep this", json.dumps(memory))
+
+    def test_game_terms_survive_secret_masking(self):
+        kept = ("Basic Attack 쿨타임과 basic authentication-flow 정리", "bearer token 검증 추가", "Basic AttackCooldown 조정", "basic attack_damage_rate 계산", "bearer token_validation 추가",
+                "secret: 히든 보스 등장 조건", "token: 재화 이름", "Password: 비워 두면 오류")
+        for text in kept:
+            self.assertEqual(compact(text, 200), text)
+        hidden = ("Basic dXNlcjpwYXNz", "bearer eyJhbGciOiJIUzI1NiJ9.e30.abc", "Authorization: Basic dXNlcjpwYXNz",
+                  "password=hunter", 'api_key: "with spaces inside"', "Authorization: Bearer abc", "sk-abcdefghijklmnop")
+        for text in hidden:
+            self.assertEqual(compact("앞 " + text + " 뒤", 200), "앞 [redacted] 뒤", text)
+
+    def test_checks_replace_the_open_items_of_the_implementation(self):
+        def result(kind, steps):
+            return {"kind": kind, "summary": kind, "continuity": {"next_steps": steps} if steps is not None else {}}
+
+        def left(*results, previous=None):
+            return merge(previous or {}, list(results), "done", [], "t", 1)["next_steps"]
+        self.assertEqual(left(result("implement", "needs review"), result("review", "")), "")
+        self.assertEqual(left(result("implement", "a"), result("review", ""), result("qa", "test iOS")), "test iOS")
+        self.assertEqual(left(result("implement", "translate"), result("review", None)), "translate")
+        self.assertEqual(left(result("implement", ""), previous={"next_steps": "old"}), "")
+
+    def test_summary_of_a_reviewed_task_drops_resolved_items(self):
+        group = self.codex.run("request_group", tasks=[
+            dict(task("claude", kind="implement", label="A"), reviewers=["antigravity"])])
+        for store, steps in ((self.claude, "review the guard"), (self.agy, "")):
+            claim = store.run("claim_chat", group_id=group["group_id"], owner="codex")
+            done = store.run("submit_result", job_id=claim["job_id"], token=claim["token"], status="done",
+                             summary="ok", evidence="read", continuity={"next_steps": steps})
+        self.assertEqual(done["state"], "done")
+        memory = self.codex.run("get_memory", conversation_id=done["conversation_id"])["memory"]
+        self.assertEqual(memory["next_steps"], "")
+
+    def test_summaries_of_an_earlier_registration_can_be_counted_and_cleared(self):
+        old = self.finish()["conversation_id"]
+        self.codex.run("unregister")
+        register(self.root)
+        store = self.store("codex")
+        new = store.run("request_group", tasks=[task("claude", label="A")])
+        self.claude = self.store("claude")
+        claim = self.claude.run("claim_chat", group_id=new["group_id"], owner="codex")
+        self.claude.run("submit_result", job_id=claim["job_id"], token=claim["token"], status="done", summary="new")
+        stats = store.run("memory_stats")
+        self.assertEqual((stats["count"], stats["previous_count"]), (1, 1))
+        plan = store.run("clear_memory", previous=1)
+        self.assertEqual((plan["summaries"], plan["preview"]), (1, True))
+        with self.assertRaises(ValueError):
+            store.run("clear_memory", confirm=plan["confirmation"])
+        self.assertTrue(store.run("clear_memory", previous=1, confirm=plan["confirmation"])["deleted"])
+        stats = store.run("memory_stats")
+        self.assertEqual((stats["count"], stats["previous_count"]), (1, 0))
+        self.assertFalse(store.rows("SELECT 1 FROM memory_links WHERE conversation=?", old))
+        self.assertFalse(store.rows("PRAGMA foreign_key_check"))
+
+    def test_work_continues_after_the_private_folder_was_deleted(self):
+        first = self.finish()
+        folder = self.root / ".agent-bridge"
+        shutil.rmtree(folder)
+        self.assertEqual(self.finish()["state"], "done")
+        self.assertEqual((folder / ".gitignore").read_text().strip(), "*")
+        shutil.rmtree(folder)
+        with patch("store.time.time", return_value=time.time() + 90 * DAY):
+            self.assertEqual(self.codex.run("list_work")["tasks"][0]["archived"], True)
+        self.assertFalse(self.codex.rows("SELECT 1 FROM tasks WHERE id=?", first["id"]))
+
+    def test_changed_git_exclusion_stops_new_files_but_not_status_calls(self):
+        item = self.finish()
+        (self.root / ".agent-bridge/.gitignore").write_text("!*")
+        with patch("store.time.time", return_value=time.time() + 90 * DAY):
+            self.assertEqual(self.codex.run("get_status", task_id=item["id"])["state"], "done")
+            self.assertEqual(self.codex.run("cleanup"), {"deleted": [], "skipped": 1})
+        with self.assertRaisesRegex(ValueError, "gitignore"):
+            self.finish()
 
     def test_delayed_parallel_summary_and_invalid_fields_cannot_erase_newer_decisions(self):
         first = {"brief": "new brief", "decisions": [{"topic": "format", "value": "v2"}],

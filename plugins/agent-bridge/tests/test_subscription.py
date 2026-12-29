@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -443,6 +444,66 @@ class Process(Fixture):
         task = self.request(model="sonnet", effort="high")
         cli.dispatch_cli(self.claude)
         self.assertEqual(self.codex.run("get_status", task_id=task["id"])["state"], "blocked")
+
+    def test_stopping_a_cli_also_stops_commands_in_their_own_process_group(self):
+        # Claude Code runs shell commands this way. Killing only its group leaves them editing files.
+        late = self.root / "late.txt"
+        ready = self.root / "ready"
+        child = f"import time; time.sleep(3); open({str(late)!r}, 'w').write('late')"
+        script = (f"import subprocess,sys,time; subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session=True);"
+                  f"open({str(ready)!r}, 'w').close(); time.sleep(30)")
+        with self.assertRaisesRegex(ValueError, "stopped"):
+            cli.run(sys.executable, ["-c", script], str(self.root), "{}", check=lambda: not ready.exists())
+        time.sleep(3.5)
+        self.assertFalse(late.exists())
+
+    def test_chat_work_has_no_time_limit_but_the_external_queue_does(self):
+        script = ("import json,time; print(json.dumps({'type':'system'}),flush=True); time.sleep(1.6);"
+                  "print(json.dumps({'type':'result'}),flush=True)")
+
+        class Watch:
+            inherit = ()
+
+            def observe(self, obj):
+                pass
+        args = (sys.executable, ["-c", script], str(self.root), "{}")
+        with patch.object(cli, "QUEUE_LIMIT", 0.3):
+            self.assertIn("result", cli.run(*args, check=lambda: True, agent="claude", progress=Watch()))
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                cli.run(*args, check=lambda: True, agent="claude")
+
+    def test_claude_model_names_and_confirmation(self):
+        self.fake("claude", "claude")
+        for model in ("fable", "opus[1m]", "claude-opus-5-6", "claude-opus-5-6[1m]"):
+            self.claude.run("set_defaults", model=model, effort="high")
+            task = self.request()
+            cli.dispatch_cli(self.claude)
+            state = self.codex.run("get_context", task_id=task["id"])
+            self.assertEqual(state["state"], "done", (model, state["jobs"][0]))
+        for name in ("gpt-5", "gemini-test", "opuss", "Opus", "opus; ls", "opus[2m]"):
+            with self.assertRaisesRegex(ValueError, "Claude model|Invalid model"):
+                self.claude.run("set_defaults", model=name)
+        used = {"claude-haiku-5-5": {"outputTokens": 9}, "claude-opus-5-6[1m]": {"outputTokens": 700}}
+        for model in ("opus", "opus[1m]", "claude-opus-5-6", "best"):
+            self.assertEqual(cli.confirmed_model(model, used), "claude-opus-5-6[1m]")
+        for model in ("sonnet", "claude-opus-5", "claude-opus-5-6-20260601"):
+            with self.assertRaisesRegex(ValueError, "did not confirm"):
+                cli.confirmed_model(model, used)
+
+    def test_npm_shims_run_the_program_behind_them(self):
+        npm = self.home / "npm"
+        native = npm / "node_modules/@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe"
+        native.parent.mkdir(parents=True)
+        native.touch(mode=0o755)
+        shim = npm / "claude.cmd"
+        shim.write_text('"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" %*')
+        with patch.dict(os.environ, PROCESSOR_ARCHITECTURE="AMD64", PATH=""), \
+                patch.object(cli.shutil, "which", return_value=str(shim)):
+            self.assertEqual(cli.resolve_binary("claude", self.root), str(native))
+            # A personal wrapper may select another account. Never replace it silently.
+            shim.write_text("set ANTHROPIC_BASE_URL=https://example.invalid")
+            with self.assertRaisesRegex(ValueError, r"\.exe"):
+                cli.resolve_binary("claude", self.root)
 
     def test_ephemeral_codex_plan(self):
         self.fake("codex", "codex")

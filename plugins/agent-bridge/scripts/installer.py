@@ -371,23 +371,31 @@ def leftovers(app="claude"):
 # --- Command-line tools ------------------------------------------------------------------------
 
 
-def windows_cli(app):
+def windows_cli(app, folders=None):
     # npm's .cmd shims need a shell. Run the native program or the package entry point instead.
-    folders = [Path(p.strip('"')) for p in os.environ.get("PATH", "").split(os.pathsep) if p.strip('"')]
-    if os.environ.get("APPDATA"):
-        folders.append(Path(os.environ["APPDATA"]) / "npm")
-    folders.append(Path.home() / ".local/bin")
+    if folders is None:
+        folders = [Path(p.strip('"')) for p in os.environ.get("PATH", "").split(os.pathsep) if p.strip('"')]
+        if os.environ.get("APPDATA"):
+            folders.append(Path(os.environ["APPDATA"]) / "npm")
+        folders.append(Path.home() / ".local/bin")
     folders = [p for p in folders if p.is_absolute()]
     for folder in folders:
         if (folder / (app + ".exe")).is_file():
             return (str(folder / (app + ".exe")),)
     arm = os.environ.get("PROCESSOR_ARCHITECTURE") == "ARM64"
-    platform = "@openai/codex-win32-" + ("arm64" if arm else "x64")
+    cpu = "arm64" if arm else "x64"
+    platform = "@openai/codex-win32-" + cpu
     target = ("aarch64" if arm else "x86_64") + "-pc-windows-msvc"
     for folder in folders:
         modules = folder / "node_modules"
         if app == "claude":
-            entry = modules / "@anthropic-ai/claude-code/cli.js"
+            package = modules / "@anthropic-ai/claude-code"
+            for base in (package / "node_modules", modules):
+                native = base / ("@anthropic-ai/claude-code-win32-" + cpu) / "claude.exe"
+                if native.is_file():
+                    return (str(native),)
+            # Releases before the native builds.
+            entry = package / "cli.js"
             node = shutil.which("node")
             if entry.is_file() and node:
                 return (node, str(entry))

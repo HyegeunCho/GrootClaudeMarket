@@ -28,6 +28,8 @@ def add_commands(commands):
             action.add_argument("conversation_id", metavar="ID", help="list에 표시된 conversation_id")
         if name in ("clear", "reset"):
             action.add_argument("--confirm", help="삭제 미리보기에서 받은 확인 코드. 생략하면 미리보기만 표시")
+        if name == "clear":
+            action.add_argument("--previous", action="store_true", help="등록을 해제하기 전의 자동 요약만 대상으로 지정")
         if name == "list":
             action.add_argument("--query", default="", help="누적 요약, 대화 ID 또는 그룹 ID 검색")
             action.add_argument("--include-history", action="store_true", help="원본만 남은 업무 포함")
@@ -51,7 +53,7 @@ def run(args, project_path):
             elif action == "stats":
                 data = {"project": str(root), **store.run("memory_stats")}
             elif action == "clear":
-                data = store.run("clear_memory", confirm=args.confirm)
+                data = store.run("clear_memory", confirm=args.confirm, previous=int(args.previous))
             else:
                 method = {"show": "get_memory", "forget": "forget_memory", "reset": "reset_memory"}[action]
                 kwargs = {"confirm": args.confirm} if action == "reset" else {}
@@ -101,7 +103,8 @@ def render(action, data):
         if data["modified_exports_preserved"]:
             lines.append(f"수동으로 변경한 내보내기 파일 {data['modified_exports_preserved']}개는 보존됩니다.")
     else:
-        lines.append(f"모든 앱의 프로젝트 자동 요약 {data['summaries']}건과 과거 ID 연결. 원본과 수동 메모는 유지됩니다.")
+        target = "이전 등록에서 만든" if data["registration"] == "previous" else "모든 앱의 프로젝트"
+        lines.append(f"{target} 자동 요약 {data['summaries']}건과 과거 ID 연결. 원본과 수동 메모는 유지됩니다.")
     if data["preview"]:
         lines.append(f"삭제하려면 같은 명령에 --confirm {data['confirmation']} 옵션을 추가하세요.")
     return "\n".join(lines)

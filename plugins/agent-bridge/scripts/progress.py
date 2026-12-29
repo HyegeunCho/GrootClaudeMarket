@@ -4,7 +4,6 @@ import json
 import os
 import queue
 import stat
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -15,12 +14,16 @@ from store import can_write, paths, require
 IGNORED = {"node_modules", "Library", "Temp", "obj", "dist", "build", "DerivedData", "__pycache__"}
 CATEGORIES = {
     "read": "read", "read_file": "read", "view_file": "read", "grep": "search",
-    "glob": "search", "grep_search": "search", "find_by_name": "search",
-    "bash": "command", "commandexecution": "command", "run_command": "command",
+    "glob": "search", "grep_search": "search", "find_by_name": "search", "list_dir": "search",
+    "bash": "command", "commandexecution": "command", "run_command": "command", "powershell": "command",
     "edit": "edit", "write": "edit", "write_file": "edit", "filechange": "edit",
-    "imagegeneration": "image", "generate_image": "image", "mcptoolcall": "mcp",
-    "websearch": "search", "web_search": "search",
+    "notebookedit": "edit", "notebook_edit": "edit", "write_to_file": "edit", "replace_file_content": "edit",
+    "multi_replace_file_content": "edit", "sed_file": "edit", "edit_file": "edit",
+    "imagegeneration": "image", "generate_image": "image", "mcptoolcall": "mcp", "call_mcp_tool": "mcp",
+    "websearch": "search", "web_search": "search", "search_web": "search", "webfetch": "search",
+    "read_url_content": "search",
 }
+PATH_KEYS = ("file_path", "path", "Path", "AbsolutePath", "TargetFile", "notebook_path")
 
 
 def inventory(root, context):
@@ -78,8 +81,11 @@ class Progress:
         self.context = claim["context"]
         self.receipt = {"job_id": claim["job_id"], "token": claim["token"]}
         self.next_tick = time.monotonic() + 5
+        self.halt = claim.get("_halt")
+        self.inherit = claim.get("_inherit", ())
         self.previous = inventory(store.root, self.context) if can_write(claim) else None
         self.count = 0
+        self.steps = set()
         self.record("preparing")
 
     def record(self, event, **detail):
@@ -98,6 +104,8 @@ class Progress:
             self.record("files", files=items, partial=partial or was_partial or len(paths) > 50)
 
     def check(self):
+        if self.halt and self.halt.is_set():
+            return False
         if not self.store.run("continue_job", **self.receipt):
             return False
         if time.monotonic() >= self.next_tick:
@@ -113,7 +121,7 @@ class Progress:
         args = data.get("input") or data.get("args") or data
         if not isinstance(args, dict):
             return {}
-        value = args.get("file_path") or args.get("path") or args.get("AbsolutePath")
+        value = next((args[key] for key in PATH_KEYS if args.get(key)), None)
         if not isinstance(value, str) or len(value) > 512:
             return {}
         try:
@@ -149,6 +157,21 @@ class Progress:
             category = CATEGORIES.get(name, "tool")
             self.record("tool_started" if start else "tool_finished", category=category,
                         **(self.target(data) if category in ("read", "edit") else {}))
+        elif kind == "step_update":
+            # Antigravity repeats a step while it runs. Record its start and its end once.
+            step = obj.get(kind)
+            state = step.get("state") if isinstance(step, dict) else None
+            if state not in ("ACTIVE", "DONE", "ERROR") or step.get("step_type") != "tool":
+                return
+            key = (str(step.get("conversation_id")), str(step.get("step_index")), state == "ACTIVE")
+            if key in self.steps:
+                return
+            self.steps.add(key)
+            category = CATEGORIES.get(str(step.get("tool_name", "")).lower(), "tool")
+            info = step.get("tool_info")
+            args = {"input": info.get("parameters")} if isinstance(info, dict) else {}
+            self.record("tool_started" if state == "ACTIVE" else "tool_finished", category=category,
+                        **(self.target(args) if category in ("read", "edit") else {}))
         elif kind in ("assistant", "user"):
             message = obj.get("message") or {}
             content = message.get("content") if isinstance(message, dict) else None
@@ -162,8 +185,11 @@ class Progress:
         self.count += 1
 
 
-def stream(process, body, deadline, check, agent, progress):
-    """Read NDJSON while the CLI is alive. SQLite work stays on the owning thread."""
+def stream(process, body, check, agent, progress):
+    """Read NDJSON while the CLI is alive. SQLite work stays on the owning thread.
+
+    There is no time limit: builds can be long and silent. Heartbeats renew the lease until a stop request.
+    """
     lines = queue.Queue(maxsize=64)
     stop = threading.Event()
 
@@ -198,16 +224,20 @@ def stream(process, body, deadline, check, agent, progress):
     threading.Thread(target=produce, daemon=True).start()
     threading.Thread(target=write, daemon=True).start()
     saved = []
+    expected = 1 if agent == "claude" else 2
     next_check = 0
+    grace = None
     eof = False
     try:
         while True:
             now = time.monotonic()
             if now >= next_check:
-                require(check(), "Job stopped or permission revoked. Inspect partial edits.")
+                if not check():
+                    # Do not discard a finished result because the CLI needs a moment to exit.
+                    grace = grace or now + 3
+                    require(len(saved) == expected and now < grace,
+                            "Job stopped or permission revoked. Inspect partial edits.")
                 next_check = now + 0.25
-            if now >= deadline:
-                raise subprocess.TimeoutExpired("Agent Bridge CLI", 1200)
             if eof:
                 if process.poll() is not None:
                     break
@@ -228,9 +258,9 @@ def stream(process, body, deadline, check, agent, progress):
                     saved.append(line)
             elif obj.get("event") in ("init", "result"):
                 saved.append(line)
-            require(len(saved) <= 2, "Unexpected extra CLI result")
+            require(len(saved) <= expected, "Unexpected extra CLI result")
         require(process.returncode == 0, "CLI failed. Check login, permissions, model and effort.")
-        require(len(saved) == (1 if agent == "claude" else 2), "Missing CLI result")
+        require(len(saved) == expected, "Missing CLI result")
         return b"\n".join(saved).decode("utf8")
     finally:
         stop.set()

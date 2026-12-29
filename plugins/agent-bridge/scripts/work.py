@@ -81,7 +81,12 @@ class Work(Continuity):
                         (task, job, self.now, event, json.dumps(detail, ensure_ascii=False)))
 
     def record_progress(self, job_id, token, event, detail):
+        from store import LEASE
         job = self.active(job_id, token)
+        if event == "heartbeat":
+            # Long jobs renew their lease. Keep the latest heartbeat only.
+            self.db.execute("UPDATE jobs SET expires=? WHERE id=?", (self.now + LEASE, job_id))
+            self.db.execute("DELETE FROM work_events WHERE task=? AND job=? AND event='heartbeat'", (job["task"], job_id))
         self.event(job["task"], event, job_id, **detail)
 
     def get_events(self, group_id, after=0, limit=50):
@@ -170,23 +175,27 @@ class Work(Continuity):
         self.db.execute("UPDATE request_policy SET stopping=0 WHERE task=?", (key,))
         self.event(key, target)
 
-    def hold_result(self, task, job, status, summary, evidence):
+    def ask(self, task, job, status, summary, evidence):
+        """Turn a worker's question into a hold for the user."""
         key = task["id"]
-        if not self.rows("SELECT 1 FROM chat_tasks WHERE task=?", key):
+        if (status not in ("needs_input", "needs_approval") or task.get("stop_requested")
+                or not self.rows("SELECT 1 FROM chat_tasks WHERE task=?", key)):
             return False
-        if not self.rows("SELECT 1 FROM work_hold WHERE task=?", key):
-            if status not in ("needs_input", "needs_approval") or task.get("stop_requested"):
-                return False
-            check(isinstance(summary, str) and 0 < len(summary.strip()) <= 4000, "Missing question")
-            self.hold(task, "waiting_user" if status == "needs_input" else "waiting_approval", summary, job["id"])
-            self.note(key, "question", summary, job["id"])
-            if evidence:
-                self.note(key, "partial", evidence, job["id"])
-        self.db.execute("UPDATE jobs SET state='held',token=NULL,expires=NULL WHERE id=?", (job["id"],))
-        self.db.execute("DELETE FROM locks WHERE job=?", (job["id"],))
-        self.event(key, "stopped", job["id"])
-        self.settle_hold(task)
+        check(isinstance(summary, str) and 0 < len(summary.strip()) <= 4000, "Missing question")
+        self.hold(task, "waiting_user" if status == "needs_input" else "waiting_approval", summary, job["id"])
+        self.note(key, "question", summary, job["id"])
+        if evidence:
+            self.note(key, "partial", evidence, job["id"])
+        self.hold_job(task, job)
         return True
+
+    def hold_job(self, task, job, details=None):
+        """Release a stopped job. Keep a result that was already complete, so that resuming can apply it."""
+        self.db.execute("UPDATE jobs SET state='held',token=NULL,expires=NULL,result=? WHERE id=?",
+                        (json.dumps(details, ensure_ascii=False) if details else None, job["id"]))
+        self.db.execute("DELETE FROM locks WHERE job=?", (job["id"],))
+        self.event(task["id"], "stopped", job["id"], **({"finished": True} if details else {}))
+        self.settle_hold(task)
 
     def pause_task(self, task_id):
         self.hold(self.work_task(task_id), "paused")
@@ -215,7 +224,13 @@ class Work(Continuity):
         override = {k: v for k, v in (("model", model), ("effort", effort)) if v is not None}
         check(not override or len(jobs) == 1, "Use separate assignments to override multiple stages")
         assignments = json.loads(self.one("SELECT assignments FROM request_policy WHERE task=?", task_id)["assignments"])
+        # A finished step only runs again when the user changed the instruction, model or effort.
+        steered = self.rows("""SELECT 1 FROM work_events WHERE task=? AND event='steering' AND seq>
+                               (SELECT max(seq) FROM work_events WHERE task=? AND event='stopping')""", task_id, task_id)
+        finished = [job for job in jobs if job["result"] and not steered and not override]
         for job in jobs:
+            if job in finished:
+                continue
             profile = assignments[job["kind"]][job["agent"]]
             check(self.config["writable"] or not can_write({**job, **profile}), "Project is read-only")
             check(not (png and job["kind"] == "implement" and (self.root / png).exists()),
@@ -225,11 +240,18 @@ class Work(Continuity):
             self.note(task_id, "answer" if action == "waiting_user" else "approval", answer, hold["job"])
         self.db.execute("UPDATE request_policy SET assignments=?,stopping=0 WHERE task=?",
                         (json.dumps(assignments), task_id))
-        self.db.execute("UPDATE jobs SET state='queued' WHERE task=? AND state='held'", (task_id,))
+        for job in jobs:
+            if job["result"] and job not in finished:
+                old = json.loads(job["result"])
+                self.note(task_id, "partial", (old["summary"] + "\n" + old["evidence"])[:4000], job["id"])
+            if job not in finished:
+                self.db.execute("UPDATE jobs SET state='queued',result=NULL WHERE id=?", (job["id"],))
         self.db.execute("DELETE FROM work_hold WHERE task=?", (task_id,))
         self.db.execute("UPDATE tasks SET state='running',snapshot=?,updated=? WHERE id=?",
                         (hold["snapshot"], self.now, task_id))
         self.event(task_id, "resumed")
+        for job in finished:
+            self.settle(self.task(task_id), job, json.loads(job["result"]))
         return self.get_status(task_id)
 
     def respond_task(self, task_id, checkpoint_id, answer):

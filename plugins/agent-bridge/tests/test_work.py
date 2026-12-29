@@ -1,7 +1,9 @@
 """Packaged MCP servers with independent clients and offline CLI processes."""
 
 import json
+import os
 import select
+import signal
 import time
 from unittest.mock import patch
 
@@ -125,7 +127,12 @@ class WorkTests(OfflineCatalog):
         self.assertEqual({e["agent"] for e in events if e["event"] == "tool_started"},
                          {"codex", "claude", "antigravity"})
         self.assertNotIn("never-log", json.dumps(events))
-        self.assertTrue(any(e["detail"].get("path") == "Game.cs" for e in events))
+        for agent in ("claude", "antigravity"):
+            tools = [(e["event"], e["detail"]) for e in events if e["agent"] == agent and e["event"].startswith("tool_")]
+            self.assertIn(("tool_started", {"category": "read", "path": "Game.cs"}), tools)
+        self.assertEqual(tools, [("tool_started", {"category": "read", "path": "Game.cs"}),
+                                 ("tool_finished", {"category": "read", "path": "Game.cs"}),
+                                 ("tool_started", {"category": "command"})])
 
     def test_mcp_cancel_while_waiting_and_progress_notifications(self):
         host = self.endpoint("codex")
@@ -154,6 +161,51 @@ class WorkTests(OfflineCatalog):
         self.assertLess(time.monotonic() - start, 4)
         self.assertEqual(replies[31]["state"], "interrupted")
         self.assertTrue(replies[32]["tasks"][0]["stop_requested"])
+
+    def start_long_edit(self, host, target="claude"):
+        # The offline peer writes late.txt after 8 seconds unless its process is stopped.
+        item = host.call("request_task", **task(target, "interactive", kind="implement"))
+        self.wait_event(host, item["group_id"], "tool_started")
+        return item
+
+    def test_closing_the_app_stops_the_cli_and_frees_the_project(self):
+        for target in ("claude", "codex"):
+            for number in (signal.SIGTERM, signal.SIGINT):
+                host = self.endpoint("codex")
+                (self.root / "late.txt").unlink(missing_ok=True)
+                if target == "codex":
+                    item = host.call("request_task", **task(target, "hang", kind="implement"))
+                    self.wait_event(host, item["group_id"], "tool_started")
+                else:
+                    item = self.start_long_edit(host, target)
+                start = time.monotonic()
+                host.proc.send_signal(number)
+                host.proc.wait(timeout=6)
+                self.assertLess(time.monotonic() - start, 6)
+                state = self.codex.run("get_context", task_id=item["id"])
+                self.assertEqual(state["state"], "blocked", (target, state["jobs"][0]))
+                self.assertIn("Inspect partial edits", state["jobs"][0]["result"]["evidence"])
+                self.assertFalse(self.codex.rows("SELECT * FROM locks"))
+
+    def test_killed_app_frees_the_project_once_its_cli_is_gone(self):
+        host = self.endpoint("codex")
+        item = self.start_long_edit(host)
+        host.proc.kill()
+        host.proc.wait(timeout=3)
+        now = time.time()
+        with patch("store.time.time", return_value=now + 60):
+            # The orphaned CLI may still be editing.
+            self.assertEqual(self.codex.run("get_status", task_id=item["id"])["jobs"][0]["state"], "claimed")
+            end = time.monotonic() + 12
+            state = "running"
+            while state == "running" and time.monotonic() < end:
+                time.sleep(0.1)
+                state = self.codex.run("get_status", task_id=item["id"])["state"]
+            self.assertEqual(state, "interrupted")
+            self.assertTrue((self.root / "late.txt").exists())
+        other = self.endpoint("claude")
+        follow = other.call("request_task", **task("codex", kind="implement"))
+        self.assertEqual(other.call("wait_for_result", task_id=follow["id"], seconds=5)["state"], "done")
 
     def test_checkpoints_persist_and_old_registration_is_not_accessible(self):
         host = self.endpoint("codex")

@@ -6,7 +6,10 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import subscription
+from locking import runner
 from store import Store
+
+ATTEMPTS = 3
 
 
 class Chat:
@@ -14,7 +17,8 @@ class Chat:
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="bridge-cli")
         self.active = set()
         self.closed = False
-        self.errors = set()
+        self.errors = {}
+        self.halt = threading.Event()
         self.lock = threading.Lock()
 
     def close(self):
@@ -28,31 +32,41 @@ class Chat:
         if group["state"] != "running":
             return
         with self.lock:
-            if self.closed:
+            if self.closed or self.halt.is_set():
                 return
-            if group["group_id"] in self.errors:
-                raise ValueError("CLI dispatch failed. Check project registration and task status before resuming.")
+            failed = False
+            busy = bool(group.get("attention"))
             for task in group["tasks"]:
                 if task["state"] != "running" or task.get("stop_requested"):
                     continue
                 for job in task["jobs"]:
+                    busy |= job["state"] == "claimed"
                     if job["state"] != "queued" or job["kind"] == "report":
                         continue
-                    key = (store.root, store.generation, task["owner"], group["group_id"], job["agent"])
+                    # One worker per job, so an agent can read for several assignments at once.
+                    key = (store.root, store.generation, task["owner"], group["group_id"], job["agent"], job["id"])
+                    if self.errors.get(key, 0) >= ATTEMPTS:
+                        failed = True
+                        continue
+                    busy = True
                     if key not in self.active:
                         self.active.add(key)
                         self.pool.submit(self._work, key)
+            # One agent's failure must not hide the others' results or a question for the user.
+            if failed and not busy:
+                raise ValueError("CLI dispatch failed. Check project registration, then cancel and resubmit the task.")
 
     def _work(self, key):
-        root, generation, owner, group_id, agent = key
+        root, generation, owner, group_id, agent, job_id = key
         try:
-            with contextlib.closing(Store(root, agent)) as worker:
+            with contextlib.closing(Store(root, agent)) as worker, runner(root) as lock:
                 if worker.generation != generation:
                     return
-                claim = worker.run("claim_chat", group_id=group_id, owner=owner)
+                claim = worker.run("claim_chat", group_id=group_id, owner=owner, runner=lock.name, job_id=job_id)
                 if not claim:
                     return
                 if "token" in claim:
+                    claim.update(_halt=self.halt, _inherit=lock.inherit)
                     try:
                         subscription.run_claim(worker, claim)
                     except Exception:
@@ -60,8 +74,11 @@ class Chat:
                         worker.run("fail_chat", job_id=claim["job_id"], token=claim["token"])
         except (OSError, ValueError, RuntimeError, sqlite3.Error):
             with self.lock:
-                self.errors.add(group_id)
+                self.errors[key] = self.errors.get(key, 0) + 1
             return
+        else:
+            with self.lock:
+                self.errors.pop(key, None)
         finally:
             with self.lock:
                 self.active.discard(key)

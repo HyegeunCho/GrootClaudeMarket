@@ -299,6 +299,10 @@ class Setup(Home):
         ):
             self.assertEqual(installer.windows_cli("codex"), (str(native),))
             self.assertEqual(installer.windows_cli("claude"), ("node.exe", str(entry)))
+            package = npm / "node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe"
+            package.parent.mkdir()
+            package.touch()
+            self.assertEqual(installer.windows_cli("claude"), (str(package),))
             (npm / "claude.exe").touch()
             self.assertEqual(installer.windows_cli("claude"), (str(npm / "claude.exe"),))
 

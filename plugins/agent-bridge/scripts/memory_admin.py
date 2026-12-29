@@ -17,7 +17,8 @@ COMMANDS = {
     "show <ID>": "한 업무의 목표, 누적 요약, 결정, 검증과 남은 일 조회",
     "forget <ID>": "한 업무의 자동 요약과 과거 ID 연결만 삭제. 원본과 수동 메모 유지",
     "reset <ID>": "한 업무의 자동 요약, 원본 이력, 수동 메모, Bridge 요청·결과 파일 삭제",
-    "clear": "현재 등록 프로젝트 전체의 자동 요약과 과거 ID 연결만 삭제. 원본과 수동 메모 유지",
+    "clear": "현재 등록 프로젝트 전체의 자동 요약과 과거 ID 연결만 삭제. 원본과 수동 메모 유지. "
+             "--previous는 등록을 해제하기 전의 요약만 삭제",
 }
 GENERAL = {
     "help": "기능 목록",
@@ -64,6 +65,9 @@ def status_lines(memory):
     else:
         lines = [f"자동 요약 {memory['count']}건 · 요약 데이터 {memory['summary_bytes']:,} B · "
                  f"마지막 갱신 {memory['last_updated'] or '없음'}"]
+        if memory.get("previous_count"):
+            lines.append(f"이전 등록의 자동 요약 {memory['previous_count']}건 · "
+                         "agent-bridge memory clear --previous로 삭제")
     commands = management_commands()
     return lines + ["  ".join(commands[:2]), "  ".join(commands[2:4]), "  ".join(commands[4:])]
 
@@ -77,6 +81,9 @@ class MemoryManagement:
         item = self.one("""SELECT count(*) AS count,coalesce(sum(length(cast(summary AS BLOB))),0) AS summary_bytes,
                            max(updated) AS latest FROM work_memory WHERE generation=?""", self.generation)
         item["last_updated"] = timestamp(item.pop("latest"))
+        # Registering again starts a new history. Older summaries are never used, but still take space.
+        item["previous_count"] = self.one("SELECT count(*) AS n FROM work_memory WHERE generation!=?",
+                                          self.generation)["n"]
         return dict(item, available=True, commands=management_commands())
 
     def list_memories(self, query="", limit=30, offset=0, include_history=0):
@@ -146,16 +153,18 @@ class MemoryManagement:
         if not re.fullmatch("[0-9a-f]{24}", confirm) or not hmac.compare_digest(token, confirm):
             raise ValueError("확인 코드가 다르거나 대상이 변경되었습니다. 삭제 범위를 다시 확인하세요.")
 
-    def clear_memory(self, confirm=None):
-        self._check_idle()
-        rows = self.rows("""SELECT conversation,latest FROM work_memory
-                            WHERE generation=? ORDER BY conversation""", self.generation)
+    def clear_memory(self, confirm=None, previous=0):
+        if not previous:
+            self._check_idle()
+        where = " FROM work_memory WHERE generation" + ("!=?" if previous else "=?")
+        rows = self.rows("SELECT conversation,latest" + where + " ORDER BY conversation", self.generation)
         plan = {"action": "clear", "project": str(self.root), "summaries": len(rows),
+                "registration": "previous" if previous else "current",
                 "raw_tasks_and_manual_checkpoints_preserved": True}
         preview = self._confirm(plan, rows, confirm)
         if preview:
             return preview
-        self.db.execute("DELETE FROM work_memory WHERE generation=?", (self.generation,))
+        self.db.execute("DELETE" + where, (self.generation,))
         return dict(plan, preview=False, deleted=True)
 
     def _exports(self, task_id):

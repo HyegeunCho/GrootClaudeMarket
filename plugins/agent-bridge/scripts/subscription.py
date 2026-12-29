@@ -4,7 +4,6 @@ import contextlib
 import json
 import os
 import re
-import signal
 import shutil
 import sqlite3
 import subprocess
@@ -17,8 +16,8 @@ from pathlib import Path
 from locking import exclusive
 from progress import Progress, stream
 from continuity import MEMORY_RULES
-from receivers import PROJECT_SCHEMA, WORK_RULES, WORK_SCHEMA, result_fields
-from receivers import ANSWER_SCHEMA, OUTPUT_SCHEMA, AppServer, codex_binary, lease_check, project_rules
+from receivers import PROJECT_SCHEMA, WORK_RULES, WORK_SCHEMA, result_fields, stop_tree
+from receivers import ANSWER_SCHEMA, OUTPUT_SCHEMA, QUEUE_LIMIT, AppServer, codex_binary, lease_check, project_rules
 from store import (
     AGENTS,
     GAMEOPS,
@@ -132,6 +131,8 @@ def resolve_binary(name, root=None):
             "CLI executable not found. Check the command in the local CLI configuration.",
         )
         candidate = Path(found)
+    if candidate.suffix.lower() in (".bat", ".cmd"):
+        candidate = Path(behind_shim(candidate))
     require(
         candidate.is_file()
         and os.access(candidate, os.X_OK)
@@ -140,6 +141,21 @@ def resolve_binary(name, root=None):
     )
     require(root is None or not candidate.resolve().is_relative_to(root), "CLI executable inside project")
     return str(candidate)
+
+
+def behind_shim(shim):
+    """npm's .cmd files need a shell, which would reinterpret the arguments. Run the program they start.
+
+    Any other script may select a different account, so it is never replaced.
+    """
+    from installer import windows_cli
+    package = {"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex"}.get(shim.stem.lower())
+    native = ()
+    if package and package in shim.read_text(encoding="utf8", errors="replace").replace("\\", "/"):
+        native = windows_cli(shim.stem.lower(), [shim.parent])
+    require(len(native) == 1, "This CLI is a .cmd or .bat script. Update the CLI, or set the full path of its "
+                              ".exe file in the local CLI configuration.")
+    return native[0]
 
 
 def environment(agent=None):
@@ -210,12 +226,13 @@ def run(binary, args, cwd, data=None, check=None, *, agent=None, timeout=15, pro
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             start_new_session=os.name == "posix",
+            pass_fds=progress.inherit if progress else (),
         ) as process:
-            deadline = time.monotonic() + (1200 if data else timeout)
+            deadline = time.monotonic() + (QUEUE_LIMIT if data else timeout)
             body = (data or "").encode()
             try:
                 if progress:
-                    return stream(process, body, deadline, check, agent, progress)
+                    return stream(process, body, check, agent, progress)
                 while True:
                     if check:
                         require(check(), "Job stopped or permission revoked. Inspect partial edits.")
@@ -231,11 +248,7 @@ def run(binary, args, cwd, data=None, check=None, *, agent=None, timeout=15, pro
                             raise
             finally:
                 if process.poll() is None:
-                    with contextlib.suppress(ProcessLookupError):
-                        if os.name == "posix":
-                            os.killpg(process.pid, signal.SIGKILL)
-                        else:
-                            process.kill()
+                    stop_tree(process)
     except (subprocess.SubprocessError, OSError, UnicodeError):
         # Never surface arguments, CLI diagnostics, or an account identifier.
         raise ValueError(
@@ -352,6 +365,28 @@ def check(agent, profile, root=None):
     return {"agent": agent, "executable": binary, **profile, **result}
 
 
+def confirmed_model(requested, usage):
+    """Find the requested model in the usage report. IDs can carry a release date or a context suffix."""
+    base = requested.split("[")[0]
+    usage = usage if isinstance(usage, dict) else {}
+
+    def matches(name):
+        name = name.split("[")[0]
+        if base.startswith("claude-"):
+            return re.fullmatch(re.escape(base) + r"(-\d{8})?", name)
+        return (name + "-").startswith("claude-" + base.replace(".", "-") + "-")
+
+    actual = next(filter(matches, usage), None)
+    if not actual and base in ("default", "best", "opusplan"):
+        # These aliases do not name a model. Report the one that did the work.
+        def tokens(name):
+            count = usage[name].get("outputTokens") if isinstance(usage[name], dict) else 0
+            return count if isinstance(count, int) else 0
+        actual = max(usage, key=tokens, default=None)
+    require(actual, "Claude did not confirm the requested model")
+    return actual
+
+
 def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None, progress=None):
     schema = (
         ANSWER_SCHEMA
@@ -461,11 +496,7 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None, p
             result.get("subtype") == "success" and result.get("is_error") is False,
             "Claude did not complete the task",
         )
-        models = result.get("modelUsage") or {}
-        actual = next(
-            (name for name in models if name == model or name.startswith("claude-" + model + "-")), None
-        )
-        require(actual, "Claude did not confirm the requested model")
+        actual = confirmed_model(model, result.get("modelUsage"))
         if observed is not None:
             observed["model"] = actual
             # The worker reports its own status. A denied tool alone does not invalidate the result.
@@ -648,7 +679,9 @@ def execute(store, claim, profile):
     profile = normalize_profile(agent, profile)
     binary = executable(agent, profile.get("model"), store.root)
     if agent == "codex":
-        with contextlib.closing(AppServer(binary, store.root, env=environment(agent))) as server:
+        with contextlib.closing(AppServer(
+            binary, store.root, env=environment(agent), inherit=progress.inherit if progress else ()
+        )) as server:
             auth = server.identity(server.initialize())
             store.run("record_auth", job_id=claim["job_id"], auth=auth, command=Path(binary).name)
             server.check = check

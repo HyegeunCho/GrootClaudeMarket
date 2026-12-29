@@ -132,7 +132,15 @@ else:
                 {"type": "tool_use", "name": "Read", "input": {"file_path": "Game.cs", "secret": "never-log"}}]})
         else:
             send(event="init", init={"model": model, "permission_mode": settings["toolPermission"]})
-            send(event="tool_call", tool_call={"name": "read_file", "args": "never-log"})
+            # The shape printed by agy 1.6.4. Updates of one step can repeat.
+            step = {"conversation_id": "never-log", "step_index": 3, "step_type": "tool", "tool_name": "read_file",
+                    "tool_info": {"name": "read_file", "parameters": {"Path": str(Path("Game.cs").resolve())}}}
+            send(event="step_update", step_update={"step_index": 0, "state": "DONE", "step_type": "user_input"})
+            for state in ("ACTIVE", "ACTIVE", "DONE"):
+                send(event="step_update", step_update=dict(step, state=state))
+            send(event="step_update", step_update={
+                "step_index": 4, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command",
+                "tool_info": {"parameters": {"CommandLine": "never-log"}}})
     denials = []
     if context.get("scope") == "project" or context.get("project_ref") == "discover":
         # Real workers often probe with a shell command, whatever the task says.
@@ -252,7 +260,9 @@ else:
     if "invalid" in binary.name:
         result["token"] = "invalid"
     if is_claude:
-        actual = "claude-opus-5" if "mismatch" in binary.name else "claude-" + model + "-5"
+        family = model.split("[")[0]
+        actual = ("claude-opus-5" if "mismatch" in binary.name else
+                  family + "-20260601" if family.startswith("claude-") else "claude-" + family + "-5")
         failed = "failed" in binary.name
         send(subtype="error_during_execution" if failed else "success", is_error=failed,
              modelUsage={actual: {}}, permission_denials=denials, structured_output=result)

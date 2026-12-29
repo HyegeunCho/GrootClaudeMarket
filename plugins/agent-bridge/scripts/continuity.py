@@ -1,5 +1,6 @@
 """Bounded local project memory. No provider calls, prompts, grants or CLI session credentials."""
 
+import base64
 import json
 import re
 
@@ -47,23 +48,39 @@ MEMORY_RULES = (
     "Return only new or changed confirmed "
     "decisions and enduring constraints in decisions. Reuse the existing short topic for updates. "
     "Use an empty value only for an explicitly withdrawn decision. In next_steps summarize all remaining "
-    "work including earlier unresolved items, or an empty string if resolved. Keep these compact and in "
-    "the user's language. Omit secrets, raw conversations, approvals, permissions, model and effort. "
+    "work including earlier unresolved items and those of finished steps in jobs, or an empty string if "
+    "resolved. Keep these compact and in the user's language. Omit secrets, raw conversations, approvals, permissions, model and effort. "
 )
 
+# Credentials are ASCII. Korean text after "token:" is prose, and so is "Basic Attack".
 _SECRET = re.compile(
     r"""(?ix)
     (?: \b[a-z0-9_]* (?:api[-_\x20]?key|authorization|access[-_\x20]?token|
         refresh[-_\x20]?token|password|secret|token) ["']? \s* [:=] \s*
-        (?:(?:bearer|basic)\s+)? (?:"[^"\n]*"|'[^'\n]*'|\S+)
-        | \b(?:bearer|basic)\s+\S+ | (?:sk-|ghp_|github_pat_|AIza)[\w-]{12,} )"""
+        (?:(?:bearer|basic)\s+(?=[\x21-\x7e]))? (?=["']?[\x21-\x7e]) (?:"[^"\n]*"|'[^'\n]*'|\S+)
+        | \b(?P<scheme>bearer|basic)\s+(?P<value>[\w.~+/=-]+) | (?:sk-|ghp_|github_pat_|AIza)[\w-]{12,} )"""
 )
+
+
+def mask(match):
+    """A bare "bearer" or "basic" is a common word. Mask it only before something that looks like a credential."""
+    value = match["value"]
+    if value and match["scheme"].lower() == "basic":
+        try:
+            # HTTP Basic is the Base64 form of user:password.
+            user, colon, _ = base64.b64decode(value + "=" * (-len(value) % 4)).partition(b":")
+            return "[redacted]" if colon and user.isascii() else match[0]
+        except ValueError:
+            return match[0]
+    if value and not (len(value) >= 32 or (len(value) >= 12 and re.search(r"\d", value))):
+        return match[0]
+    return "[redacted]"
 
 
 def compact(value, size):
     if not isinstance(value, str) or "-----BEGIN" in value:
         return ""
-    return " ".join(_SECRET.sub("[redacted]", value).split())[:size]
+    return " ".join(_SECRET.sub(mask, value).split())[:size]
 
 
 def clean_update(value):
@@ -94,7 +111,7 @@ def merge(previous, results, state, paths, task_id, timestamp):
                 updated=timestamp, untrusted=True)
     decisions = list(data.get("decisions", []))
     recent = list(data.get("milestones", []))
-    outcomes, evidence, pending = [], [], []
+    outcomes, evidence, pending, unchecked = [], [], [], []
     for result in results:
         summary = compact(result.get("summary"), 420)
         if summary:
@@ -116,7 +133,8 @@ def merge(previous, results, state, paths, task_id, timestamp):
         if "next_steps" in delta:
             if parallel:
                 pending.append(previous.get("next_steps", ""))
-            pending.append(delta["next_steps"])
+            # Reviews run after the implementation and have seen its open items.
+            (unchecked if result.get("kind") == "implement" else pending).append(delta["next_steps"])
         for item in delta.get("decisions", []):
             index = next((i for i, entry in enumerate(decisions)
                           if entry["topic"].casefold() == item["topic"].casefold()), None)
@@ -137,8 +155,8 @@ def merge(previous, results, state, paths, task_id, timestamp):
             data["first_result"] = outcome[:400]
         if outcome and outcome[:240] not in recent:
             recent.append(outcome[:240])
-        if pending:
-            data["next_steps"] = " · ".join(dict.fromkeys(p for p in pending if p))[:800]
+        if pending or unchecked:
+            data["next_steps"] = " · ".join(dict.fromkeys(p for p in pending or unchecked if p))[:800]
         if state == "changes_requested" and not data.get("next_steps"):
             data["next_steps"] = outcome[:640]
         data["last_result"] = outcome
@@ -198,11 +216,11 @@ class Continuity(MemoryManagement):
         info = meta[0]
         conversation = info["conversation"]
         results = []
-        for row in self.rows("""SELECT result FROM jobs WHERE task=? AND revision=?
+        for row in self.rows("""SELECT kind,result FROM jobs WHERE task=? AND revision=?
                                AND kind!='report' AND result IS NOT NULL ORDER BY rowid""", key, info["revision"]):
             result = json.loads(row["result"])
             if isinstance(result, dict):
-                results.append(result)
+                results.append({**result, "kind": row["kind"]})
         paths = []
         for row in self.rows("""SELECT detail FROM work_events WHERE task=? AND event='files'
                                 ORDER BY seq DESC LIMIT 3""", key):

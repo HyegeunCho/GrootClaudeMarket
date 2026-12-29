@@ -30,6 +30,7 @@ ART_LIMIT = 18_000_000
 KINDS = ("implement", "review", "qa", "analysis")
 RESULTS = ("done", "changes_requested", "blocked")
 LEASE = 1800
+QUIET = 30
 DAY = 86400
 NOTIFY_DELAY = 120
 MAX_ATTEMPTS = 3
@@ -51,6 +52,8 @@ JOB_AUTH = """CREATE TABLE IF NOT EXISTS job_auth(
 # No row means the default: edit and test tasks run without a CLI sandbox.
 SANDBOX = """CREATE TABLE IF NOT EXISTS project_sandbox(
  id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL)"""
+JOB_RUNNER = """CREATE TABLE IF NOT EXISTS job_runner(
+ job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, runner TEXT NOT NULL)"""
 CHAT_TASKS = """CREATE TABLE IF NOT EXISTS chat_tasks(
  task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
  group_id TEXT NOT NULL, label TEXT NOT NULL, generation TEXT NOT NULL, png_output TEXT,
@@ -169,7 +172,7 @@ def projects(fixed=None):
 
 def upgrade(con):
     for schema in (REGISTRATION, OPTIONS, CLI_MODES, CLI_GUARD, POLICIES, OBSERVATIONS,
-                   JOB_AUTH, POLICY_GUARD, SANDBOX, CHAT_TASKS, CHAT_GUARD, *SCHEMAS):
+                   JOB_AUTH, POLICY_GUARD, SANDBOX, JOB_RUNNER, CHAT_TASKS, CHAT_GUARD, *SCHEMAS):
         con.execute(schema)
     # Keep 2.x data readable. Never silently replay a task originally sent to an app.
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -187,13 +190,8 @@ def upgrade(con):
     con.execute("INSERT OR IGNORE INTO registration(id,active,generation) VALUES(1,1,?)", (ident(),))
 
 
-def register(root, automatic=None, writable=None):
-    """Registration is independent of automatic polling of the external CLI queue."""
-    root = Path(root).resolve(strict=True)
-    require(root.is_dir() and root.parent != root and root != Path.home(), "Select a project folder")
-    db = db_path(root)
-    require(root not in db.resolve().parents, "Keep AGENT_BRIDGE_HOME outside the project")
-    db.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+def private_folder(root):
+    """Keep Bridge files out of Git. Recreate the folder after a cleanup such as git clean -fdx."""
     folder = root / HIDDEN
     require(not folder.is_symlink(), "Unsafe artifact directory")
     folder.mkdir(mode=0o700, exist_ok=True)
@@ -202,6 +200,17 @@ def register(root, automatic=None, writable=None):
         with ignore.open("x", encoding="utf8") as file:
             file.write("*\n")
     require(not ignore.is_symlink() and ignore.read_bytes().strip() == b"*", "Check .agent-bridge/.gitignore")
+    return folder
+
+
+def register(root, automatic=None, writable=None):
+    """Registration is independent of automatic polling of the external CLI queue."""
+    root = Path(root).resolve(strict=True)
+    require(root.is_dir() and root.parent != root and root != Path.home(), "Select a project folder")
+    db = db_path(root)
+    require(root not in db.resolve().parents, "Keep AGENT_BRIDGE_HOME outside the project")
+    db.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    private_folder(root)
     with contextlib.closing(sqlite3.connect(db, timeout=10)) as con, con:
         con.executescript(SCHEMA)
         con.execute("BEGIN IMMEDIATE")
@@ -377,8 +386,10 @@ def validate_profile(agent, profile):
         require(isinstance(model, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:\[\]-]{0,127}", model),
                 "Invalid model")
         if agent == "claude":
-            require(re.fullmatch(r"(?:claude-)?(?:opus|sonnet|haiku)(?:-[0-9.]+)*", model),
-                    "Choose a Claude model (opus, sonnet or haiku)")
+            # Full IDs cover new families. The CLI decides whether the account can use one.
+            require(re.fullmatch(r"(?:claude-[a-z0-9.-]+|(?:opus|sonnet|haiku|fable)(?:-[0-9.]+)*"
+                                 r"|default|best|opusplan)(?:\[1m\])?", model),
+                    "Choose a Claude model alias (such as opus, sonnet, haiku or fable) or a claude-... ID")
     if "effort" in profile:
         effort = profile["effort"]
         require(isinstance(effort, str) and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,31}", effort),
@@ -533,10 +544,8 @@ class Store(Work):
         return [dict(r) for r in self.db.execute(query, args)]
 
     def artifact_dir(self, task):
-        folder = self.root / HIDDEN
-        sub = folder / task
-        require(not folder.is_symlink() and not sub.is_symlink(), "Unsafe artifact path")
-        require((folder / ".gitignore").read_bytes().strip() == b"*", "Git exclusion missing")
+        sub = private_folder(self.root) / task
+        require(not sub.is_symlink(), "Unsafe artifact path")
         return sub
 
     def export(self, task, name, content):
@@ -859,21 +868,28 @@ class Store(Work):
                 self.cancel_task(row["task"], stop_running=True)
         return self.get_group_status(group_id)
 
-    def claim_chat(self, group_id, owner):
+    def claim_chat(self, group_id, owner, runner=None, job_id=None):
         # Selection and claim are atomic across simultaneous MCP connections.
         for job in self.rows("""SELECT j.* FROM jobs j JOIN chat_tasks c ON c.task=j.task
                                 JOIN tasks t ON t.id=j.task
                                 WHERE c.group_id=? AND c.generation=? AND t.owner=? AND t.state='running'
                                 AND j.agent=? AND j.state='queued' AND j.kind!='report'
-                                ORDER BY j.rowid""", group_id, self.generation, owner, self.agent):
+                                AND (? IS NULL OR j.id=?) ORDER BY j.rowid""",
+                             group_id, self.generation, owner, self.agent, job_id, job_id):
             if self.available(self.task(job["task"]), job):
-                return self.claim_task(job["id"], chat=True)
+                claim = self.claim_task(job["id"], chat=True)
+                if runner and "token" in claim:
+                    self.db.execute("INSERT OR REPLACE INTO job_runner VALUES(?,?)", (job["id"], runner))
+                return claim
         return None
 
     def fail_chat(self, job_id, token):
         """A bad result or missing export directory must not strand an active write lease."""
-        job = self.active(job_id, token)
-        self.one("SELECT task FROM chat_tasks WHERE task=?", job["task"])
+        rows = self.rows("""SELECT j.* FROM jobs j JOIN chat_tasks c ON c.task=j.task
+                            WHERE j.id=? AND j.token=? AND j.state='claimed'""", job_id, token)
+        if not rows:
+            return  # Another check or a cancellation already settled this job.
+        job = rows[0]
         self.db.execute("""UPDATE jobs SET state='blocked', token=NULL, expires=NULL, finished=?,
                            error='CLI result could not be verified. Inspect any partial edits.' WHERE id=?""",
                         (self.now, job_id))
@@ -914,8 +930,18 @@ class Store(Work):
         )
         self.enqueue(task, task["builder"], "implement")
 
+    def runner_died(self, job):
+        """Heartbeats arrive every 5 seconds. Probe the lock only after a longer silence."""
+        from locking import abandoned
+        rows = self.rows("""SELECT r.runner,(SELECT at FROM work_events e WHERE e.task=? AND e.job=r.job
+                            ORDER BY seq DESC LIMIT 1) AS seen FROM job_runner r WHERE r.job=?""",
+                         job["task"], job["id"])
+        return bool(rows) and self.now - (rows[0]["seen"] or 0) >= QUIET and abandoned(self.root, rows[0]["runner"])
+
     def recover(self):
-        for job in self.rows("SELECT * FROM jobs WHERE state='claimed' AND expires<=?", self.now):
+        for job in self.rows("SELECT * FROM jobs WHERE state='claimed'"):
+            if job["expires"] > self.now and not self.runner_died(job):
+                continue
             if can_write({**job, **self.job_profile(job)}) or self.task(job["task"]).get("stop_requested"):
                 # Partial writes cannot safely be replayed on another session.
                 self.finish(self.task(job["task"]), "interrupted")
@@ -1013,7 +1039,13 @@ class Store(Work):
         require(profile.get("mode") == "cli",
                 "Pre-migration job. Review it before resubmitting via CLI.")
         require(self.available(task, job), "File reserved or writing disabled")
-        if task["snapshot"] != current_snapshot(self.root, task):
+        try:
+            fresh = task["snapshot"] == current_snapshot(self.root, task)
+        except (OSError, ValueError):
+            if not managed:
+                raise
+            fresh = False
+        if not fresh:
             self.finish(task, "stale")
             return {"state": "stale", "task": task["id"]}
         keys = ([""] if task.get("scope") == "project" or task.get("project_ref") == "discover"
@@ -1069,9 +1101,13 @@ class Store(Work):
         job = self.active(job_id, token)
         task = self.task(job["task"])
         role = job["kind"]
-        if self.hold_result(task, job, status, summary, evidence):
+        if self.ask(task, job, status, summary, evidence):
             return self.get_status(task["id"])
-        if not self.continue_job(job_id, token):
+        held = self.rows("SELECT 1 FROM work_hold WHERE task=?", task["id"])
+        if held and status not in ("done", "changes_requested"):
+            self.hold_job(task, job)
+            return self.get_status(task["id"])
+        if not held and not self.continue_job(job_id, token):
             status, summary, evidence, answer = "blocked", "Stopped. Inspect any partial edits.", "", None
         require(
             status in RESULTS
@@ -1100,6 +1136,15 @@ class Store(Work):
             details["answer"] = answer
         elif read_answer and status == "done":
             raise ValueError("A GameOps read-only result needs a JSON answer")
+        if held:
+            self.hold_job(task, job, details)
+        else:
+            self.settle(task, job, details)
+        return self.get_status(task["id"])
+
+    def settle(self, task, job, details):
+        """Apply a finished step and start what follows it."""
+        job_id, role, status = job["id"], job["kind"], details["status"]
         result = json.dumps(details, ensure_ascii=False)
         self.db.execute(
             """UPDATE jobs SET state=?,result=?,finished=?,token=NULL,expires=NULL
@@ -1124,7 +1169,7 @@ class Store(Work):
                     check_json_object(output.read_text(encoding="utf8"))
         self.export(
             task["id"],
-            f"v{job['revision']}-{role}-{self.agent}-{job_id}.md",
+            f"v{job['revision']}-{role}-{job['agent']}-{job_id}.md",
             self.result_markdown(role, details),
         )
         if task.get("stop_requested"):
@@ -1143,12 +1188,11 @@ class Store(Work):
                     "SELECT state FROM jobs WHERE task=? AND revision=?", task["id"], task["revision"]
                 )
             }
-            if not pending.intersection(("queued", "claimed")):
+            if not pending.intersection(("queued", "claimed", "held")):
                 if "changes_requested" in pending:
                     self.revise(task)
                 else:
                     self.finish(task, "done")
-        return self.get_status(task["id"])
 
     def request_revision(self, job_id, token, summary, evidence):
         return self.submit_result(job_id, token, "changes_requested", summary, evidence)
@@ -1220,6 +1264,7 @@ class Store(Work):
 
     def cleanup(self):
         expired = []
+        skipped = 0
         for row in self.rows("""SELECT id,updated,state FROM tasks WHERE state NOT IN ('running','paused','waiting_user','waiting_approval')
                               AND NOT EXISTS (SELECT 1 FROM jobs WHERE task=tasks.id AND state='claimed')"""):
             # Keep all results until the last member of a group has finished and aged out.
@@ -1231,15 +1276,22 @@ class Store(Work):
                          row["id"], 7 * DAY, 14 * DAY, self.now):
                 continue
             age = self.now - row["updated"]
-            folder = self.artifact_dir(row["id"])
-            if age >= 3 * DAY:
+            old = age >= (7 if row["state"] == "done" else 14) * DAY
+            try:
+                folder = self.artifact_dir(row["id"])
                 media = folder / "media"
-                if media.is_dir() and not media.is_symlink():
+                if age >= 3 * DAY and media.is_dir() and not media.is_symlink():
                     shutil.rmtree(media)
-            if age >= (7 if row["state"] == "done" else 14) * DAY:
-                if folder.exists():
+                if old and folder.exists():
                     shutil.rmtree(folder)
+            except (OSError, ValueError):
+                # Retention also runs inside unrelated calls. A locked file must not break those.
+                skipped += 1
+                continue
+            if old:
                 self.db.execute("DELETE FROM tasks WHERE id=?", (row["id"],))
                 expired.append(row["id"])
+        from locking import sweep
+        sweep(self.root)
         self.db.execute("UPDATE settings SET cleaned=?", (self.now,))
-        return {"deleted": expired}
+        return {"deleted": expired, **({"skipped": skipped} if skipped else {})}
