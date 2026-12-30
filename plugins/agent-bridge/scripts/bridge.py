@@ -17,6 +17,7 @@ import accounts
 import doctor
 import installer
 import memory_cli
+import project_env
 from memory_admin import status_lines
 import subscription
 from chat import Chat
@@ -77,6 +78,7 @@ def main():
     setup.add_argument("--only", action="append", choices=installer.STEPS, help="Limit to a step (repeatable)")
     check = commands.add_parser("doctor", help="Explain each connection and what to do next")
     check.add_argument("--project", help="Exact folder (default: every registered project)")
+    project_env.add_commands(commands, check)
     remove = commands.add_parser("prune", help="Remove disabled older installations of this plugin")
     for command in (setup, check, remove):
         command.add_argument("--json", action="store_true", help="Machine-readable result")
@@ -177,6 +179,11 @@ def execute(args):
         return local_market(args.destination)
     if args.command == "projects":
         return projects()
+    if args.command == "environment" or (args.command == "doctor" and args.environment):
+        return project_env.command(args, project_path(args.project or "."))
+    if args.command == "doctor":
+        require(not (args.live or args.native or args.probe_mcp or args.agent),
+                "Use doctor --environment for receiver checks")
     if args.command in ("setup", "doctor", "prune"):
         return manage(args)
     root = project_path(args.project) if args.project else None

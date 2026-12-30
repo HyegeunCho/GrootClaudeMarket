@@ -62,7 +62,7 @@ TOOLS = {
     for entry in (
         tool("resolve_project", "Return the registered root for this absolute workspace directory.", {}),
         tool(
-            "list_agents", "Show CLI defaults, recent activity, write access and external polling settings.", {}
+            "list_agents", "Show CLI defaults, project environment selections, activity, write access and polling.", {}
         ),
         tool(
             "check_connection",
@@ -386,7 +386,7 @@ def response(agent, message, fixed=None, chat=None, progress=None):
         reply["result"] = {
             "protocolVersion": version,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "agent-bridge", "version": "3.3.2"},
+            "serverInfo": {"name": "agent-bridge", "version": "3.4.0"},
             "instructions": f"You are the {agent} endpoint. Follow the agent-bridge skill. "
             "For user-directed delegation, map this turn's explicit model, effort, scope and "
             "permissions to request_task fields. Carry only conversation_id to related follow-ups. "

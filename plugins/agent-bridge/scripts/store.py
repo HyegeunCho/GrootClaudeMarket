@@ -171,6 +171,8 @@ def projects(fixed=None):
 
 
 def upgrade(con):
+    con.execute("""CREATE TABLE IF NOT EXISTS project_environment(
+                agent TEXT PRIMARY KEY, policy TEXT NOT NULL)""")
     for schema in (REGISTRATION, OPTIONS, CLI_MODES, CLI_GUARD, POLICIES, OBSERVATIONS,
                    JOB_AUTH, POLICY_GUARD, SANDBOX, JOB_RUNNER, CHAT_TASKS, CHAT_GUARD, *SCHEMAS):
         con.execute(schema)
@@ -240,7 +242,7 @@ def register(root, automatic=None, writable=None):
     }
 
 
-def paths(root, files, *, project_ref=None, project=False):
+def paths(root, files, *, project_ref=None, project=False, allowed_hidden=()):
     low, high = (0 if project or project_ref == "discover" else 1), (256 if project_ref else 64)
     require(isinstance(files, list) and low <= len(files) <= high, "Invalid number of project-relative files")
     result = []
@@ -255,7 +257,7 @@ def paths(root, files, *, project_ref=None, project=False):
         # Only the host-created review view is visible under the private artifact tree.
         view = (project_ref == "files" and len(parts) >= 3 and parts[0] == HIDDEN
                 and re.fullmatch(r"proposal-[0-9a-f]{32}", parts[1]))
-        require(all(p and not p.startswith(".") for p in parts[1 if view else 0:]),
+        require(all(p and (not p.startswith(".") or p in allowed_hidden) for p in parts[1 if view else 0:]),
                 "Hidden or traversing paths are not allowed")
         path = root
         for part in parts:
@@ -495,8 +497,8 @@ class Store(Work):
             self.config = self.one("SELECT * FROM settings WHERE id=1")
             require(self.config["root"] == str(self.root), "Project registration mismatch")
             self.config["sandbox"] = bool(self.rows("SELECT 1 FROM project_sandbox WHERE enabled=1"))
-            # Never perform incidental retention or recovery during a memory lookup or deletion preview.
-            if method in MEMORY_TOOLS:
+            # Avoid incidental retention and recovery during memory and environment administration.
+            if method in MEMORY_TOOLS or method in ("environments", "set_environments", "cli_defaults"):
                 return getattr(self, method)(**args)
             self.recover()
             if self.now - self.config["cleaned"] >= DAY and method not in ("cleanup", "unregister"):
@@ -506,6 +508,26 @@ class Store(Work):
     def cli_defaults(self):
         return {row["agent"]: {k: row[k] for k in ("model", "effort") if row[k] is not None}
                 for row in self.rows("SELECT agent,model,effort FROM cli_modes")}
+
+    def environments(self):
+        return {row["agent"]: json.loads(row["policy"])
+                for row in self.rows("SELECT agent,policy FROM project_environment")}
+
+    def set_environments(self, agents, changes, reset=False):
+        # Terminal-only. Validate all destinations in one transaction. Never persist document bodies.
+        import project_env
+        current = self.environments()
+        for agent in agents:
+            require(agent in AGENTS, "Unknown receiver")
+            policy = {} if reset else {**current.get(agent, {}), **changes}
+            policy = {k: v for k, v in policy.items() if v}
+            if policy:
+                project_env.load(self.root, policy, "edit")
+                self.db.execute("INSERT OR REPLACE INTO project_environment VALUES(?,?)",
+                                (agent, json.dumps(policy, ensure_ascii=False)))
+            else:
+                self.db.execute("DELETE FROM project_environment WHERE agent=?", (agent,))
+        return self.environments()
 
     def set_defaults(self, model=None, effort=None):
         profile = normalize_profile(self.agent, {k: v for k, v in (("model", model), ("effort", effort))
@@ -533,6 +555,7 @@ class Store(Work):
         self.db.execute("UPDATE registration SET active=0,generation=?", (ident(),))
         self.db.execute("UPDATE settings SET automatic=0,writable=0")
         self.db.execute("DELETE FROM presence")
+        self.db.execute("DELETE FROM project_environment")
         return {"project": str(self.root), "registered": False, "history_preserved": True}
 
     def one(self, query, *args):
@@ -581,6 +604,8 @@ class Store(Work):
             "request_policy": {"version": 1, "scopes": ["project", "files"], "permissions": ["read", "test", "edit"]},
             "gameops_protocol": 1,
             "project_protocol": 1,
+            "environment_protocol": 1,
+            "environments": self.environments() if self.agent != GAMEOPS else {},
             "automatic": bool(self.config["automatic"]),
             "allow_write": bool(self.config["writable"]),
             "sandbox": self.config["sandbox"],

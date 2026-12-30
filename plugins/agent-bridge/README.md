@@ -1,5 +1,7 @@
 # Agent Bridge
 
+**3.4.0**부터 [프로젝트 실행 환경](#프로젝트-실행-환경)을 수신 CLI별로 설정할 수 있습니다. 공유할 지침과 스킬, 읽기용·편집용 MCP 도구를 선택하고, CLI에 설치된 플러그인과 실제 업무에서 확인된 도구 호출을 점검할 수 있습니다. 기존 프로젝트는 공유가 꺼진 상태로 시작합니다.
+
 **3.3.2**에서는 업무를 멈추거나 취소하면 CLI가 실행한 셸 명령까지 종료합니다. 한 업무가 실패하거나 승인을 기다려도 같은 그룹의 다른 업무는 계속 진행됩니다. 채팅에서 맡긴 업무의 20분 제한을 없앴고, [앱이 강제 종료된 뒤에도 프로젝트 잠금이 빨리 풀립니다](#앱-종료와-실행-시간). 자세한 변경 내용은 [업그레이드 안내](#3x에서-업그레이드)를 확인하세요.
 
 **3.3.1**부터는 프로젝트별로 [수정·테스트용 샌드박스](#샌드박스)를 켜거나 끌 수 있습니다. 기존 등록 프로젝트에서도 기본값은 꺼짐입니다. 읽기 전용 작업과 지정 파일만 다루는 작업에는 이 설정이 적용되지 않습니다.
@@ -160,6 +162,63 @@ python3 -I -B "$BRIDGE" permissions --project "$PROJECT" --no-sandbox
 - 실제 접근 범위는 CLI와 조직의 권한 정책에 따라 달라집니다. 내장 웹 검색과 셸 명령의 네트워크 접근 권한은 다를 수 있습니다.
 - 샌드박스를 지원하지 않는 운영체제에서 켜면 셸을 쓰는 업무가 실패할 수 있습니다. [Antigravity](https://antigravity.google/docs/sandbox)는 Windows에서 Windows 11 24H2와 2026년 8월 업데이트 이상이 필요합니다. Antigravity의 읽기 업무도 이 샌드박스를 사용합니다.
 
+### 프로젝트 실행 환경
+
+`environment`는 정확히 등록한 프로젝트 폴더를 기준으로 설정합니다. `--agent`를 생략하면 Codex, Claude Code, Antigravity 모두에 적용됩니다. 여러 대상을 고를 때는 `--agent`를 반복합니다. 선택은 해당 로컬 등록에 저장되며, 이미 실행 중인 업무에는 영향을 주지 않습니다. 프로젝트 등록을 해제하면 공유 설정이 지워집니다.
+
+아래는 예시입니다. 실제 존재하는 파일과 수신 CLI에서 신뢰하는 서버·도구 이름을 사용하세요.
+
+```sh
+# 모든 CLI에 두 문서와 스킬 하나 공유
+python3 -I -B "$BRIDGE" environment --project "$PROJECT" \
+  --instructions AGENTS.md CLAUDE.md --skills .agents/skills/review/SKILL.md
+
+# Claude에만 읽기용과 편집용 도구 추가
+python3 -I -B "$BRIDGE" environment --project "$PROJECT" --agent claude \
+  --mcp-read scene/status --mcp-edit scene/update
+
+# 현재 설정 조회
+python3 -I -B "$BRIDGE" environment --project "$PROJECT"
+```
+
+- **변경 단위**는 옵션 하나입니다. 지정한 목록 전체를 교체하고 생략한 목록은 유지합니다. 예를 들어 `--agent claude --skills off`로 Claude의 공유 스킬만 지우고, `--agent claude --reset`으로 Claude의 공유 설정 전체를 해제합니다. 변경은 로컬 명령에서만 가능합니다. `list_agents`의 `environment_protocol: 1`과 `environments`로 발신 플러그인의 지원 여부와 설정을 조회할 수 있습니다.
+- **지침과 스킬**은 `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `skills/<이름>/SKILL.md`의 프로젝트 상대 경로를 직접 지정합니다. 하위 폴더, `.claude/skills`, `.agents/skills`, `plugins/<이름>/skills`도 지원합니다. 지침은 해당 폴더 트리에 적용하고, 관련 스킬의 참조 파일은 그 스킬 폴더에서 찾도록 안내합니다. Bridge는 매번 선택한 문서를 읽어 작업 입력에 넣습니다. 추가 파일·스크립트의 자동 실행이나 CLI의 네이티브 스킬 등록은 수행하지 않습니다.
+- **문서 보호**를 위해 UTF-8 파일당 64 KiB, 합계 128 KiB, 목록당 32개로 제한합니다. 링크, 다른 등록이나 Git 저장소로 넘어가는 경로, 일부 인증 정보 패턴은 거부합니다. 지정한 문서가 사라지거나 검증에 실패하면 실행 전에 해당 프로젝트 업무를 차단합니다. 문서 전체가 수신 모델에 전달되므로 민감한 내용이 없는지 먼저 확인하세요. 설정에는 경로와 도구 이름만 저장합니다.
+- **MCP**는 각 CLI에서 이미 연결할 수 있는 서버의 정확한 `서버/도구` 이름을 지정합니다. CLI마다 서버 이름이 다르면 각각 설정합니다. 인증 정보, 서버 실행 명령, 설정 파일, 훅은 복제하지 않습니다. `--mcp-read`는 모든 프로젝트 업무, `--mcp-edit`는 편집 업무에서만 허용합니다. Claude와 Antigravity에는 해당 이름의 허용 규칙을 전달합니다. Codex는 기존 App Server 승인 정책을 유지합니다. 쓰기 금지 프로젝트에서도 읽기용 도구는 호출될 수 있습니다. **서버의 실제 동작을 확인한 도구만 읽기용으로 승인하세요.** 셸 샌드박스가 외부 MCP 서버의 쓰기를 막아 주지 않습니다.
+- **적용 범위**는 일반 `scope=project` 업무입니다. `scope=files`와 GameOps에는 공유 자료와 추가 허용 규칙을 전달하지 않습니다. 각 CLI가 자체적으로 불러오는 지침, 스킬, 플러그인과 기본 권한은 유지됩니다. 공유 설정이 있을 때 작업자에게 목록에 있는 MCP만 쓰도록 지시합니다. 이 설정으로 CLI 자체의 자동 탐색이나 기존 접근 권한까지 차단할 수는 없습니다. 데스크톱 전용 기능, 별도 로그인·승인이 필요한 도구는 비대화형 세션에서 사용할 수 없을 수 있습니다.
+
+#### CLI별 검증
+
+```sh
+# 설정과 문서, CLI 실행 파일 확인. 모델과 MCP 호출 없음
+python3 -I -B "$BRIDGE" doctor --environment --project "$PROJECT"
+
+# CLI의 플러그인 및 스킬 목록도 조회. 모델 호출 없음
+python3 -I -B "$BRIDGE" doctor --environment --native --project "$PROJECT" --json
+
+# Claude의 실제 읽기 전용 모델 세션에서 수신 여부 확인
+python3 -I -B "$BRIDGE" doctor --environment --native --live --project "$PROJECT" --agent claude
+
+# 신뢰하는 무인자 읽기 도구 한 개를 {}로 호출하도록 요청
+python3 -I -B "$BRIDGE" doctor --environment --live --project "$PROJECT" \
+  --agent claude --probe-mcp scene/status --json
+```
+
+`--live`는 해당 프로젝트의 기본 CLI와 모델로 대상마다 읽기 전용 턴을 실행하므로 사용량이 발생합니다. 기본적으로 공유 설정이 있는 대상만 실행합니다. `--native --live`는 공유 설정이 없는 대상도 실행하므로 필요한 CLI만 지정하세요. 진단은 업무나 대화 기록을 생성하지 않습니다. 일반 세션과 마찬가지로 CLI 자체 설정에 따라 플러그인과 서버가 시작될 수 있습니다.
+
+| 출력 | 확인한 내용 |
+|---|---|
+| `checked` / `readable` | 로컬 설정·문서와 실행 파일 확인. 모델 수신은 미검증 |
+| `documents.* = received` | 모델이 해당 문서에 붙인 일회용 확인값을 반환함. 지침 준수와 스킬 실행은 별도 검증 대상 |
+| `native_skills` | Codex 경로가 일치하면 `enabled` 또는 `disabled`. 세션이 이름만 보고하면 `name_match`, 정보가 없으면 `unverified` |
+| `native` | CLI의 활성·비활성 플러그인 목록, Codex 활성 스킬, Antigravity 플러그인 스킬. 실시간 세션에서 제공한 목록은 `session_skills`, `session_plugins`에 별도 표시. 미제공 항목은 생략 |
+| `inventory = visible` | CLI가 정확한 MCP 도구를 목록에 표시함. 범용 호출 도구만 보이면 `unverified` |
+| `call = succeeded` | 선택한 도구와 일치하는 CLI 호출 완료 이벤트 확인. 도구 응답의 업무상 정확성은 별도 검증 대상 |
+| `verified` / `partial` | 모든 공유 문서 수신과 모든 선택 도구의 호출 성공을 확인하면 `verified`. 미호출 도구, 편집 전용 도구, 누락된 확인값이 있으면 `partial` |
+| `disabled` / `responded` / `blocked` | 공유 미설정으로 생략 / 공유 항목 없이 세션 응답만 확인 / 문서·실행 파일·로그인·모델 응답 등 점검 필요 |
+
+`--probe-mcp`는 모든 대상의 읽기 목록에 등록한 도구만 지정할 수 있습니다. 인자가 필요하거나 편집용인 도구는 실제로 필요한 업무에서 확인하세요. 일반 업무의 `get_status`와 `get_context` 결과 중 `jobs[].observed.mcp`에 선택한 도구의 호출 상태가 표시됩니다. CLI 이벤트가 불충분하면 `unverified`로 남깁니다. Bridge의 진단과 호출 상태에는 도구 인자와 응답 본문을 저장하지 않습니다.
+
 ### 요청별 접근 범위와 권한
 
 일반 요청은 등록된 루트에서 시작합니다. `scope=project`가 기본이며 파일 목록은 생략할 수 있습니다. 에이전트는 관련 파일을 직접 찾고 호스트가 허용한 명령, Git, 스킬, MCP와 전용 도구를 활용합니다. `files`에 경로를 넣으면 탐색의 출발점으로 쓰고 그 파일들의 변경 여부를 확인합니다. 특정 파일만 다루려면 `scope=files`와 목록을 함께 보냅니다. 목록에는 루트 기준 상대 파일명 최대 64개를 넣으며 각각 32 MiB까지입니다. 폴더·숨김 경로·심볼릭 링크는 목록에 넣을 수 없습니다.
@@ -318,7 +377,7 @@ python3 -I -B "$BRIDGE" defaults claude --model sonnet --effort medium --project
 
 ## 3.x에서 업그레이드
 
-3.3.1에서는 Claude 업무를 일시정지하거나 취소해도 실행 중이던 셸 명령이 계속 파일을 바꿀 수 있습니다. 3.3.2로 갱신하고 발신 앱을 모두 다시 여세요. 기존 등록, 설정, 업무 기록은 그대로 사용합니다. 3.3.2에서 달라진 점은 다음과 같습니다.
+3.3.1에서는 Claude 업무를 일시정지하거나 취소해도 실행 중이던 셸 명령이 계속 파일을 바꿀 수 있습니다. 최신 버전으로 갱신하고 발신 앱을 모두 다시 여세요. 기존 등록, 설정, 업무 기록은 그대로 사용합니다. 3.3.2에서 달라진 점은 다음과 같습니다.
 
 - **실행:** 한 에이전트에 맡긴 읽기 업무 여러 개를 동시에 실행합니다. 일시정지 직전에 끝난 결과를 보관했다가 재개할 때 반영합니다.
 - **모델:** Claude에 `fable`, `opus[1m]`, `claude-`로 시작하는 전체 모델 ID를 지정할 수 있습니다.

@@ -35,6 +35,8 @@ FILES = (
     "scripts/bridge.py",
     "scripts/locking.py",
     "scripts/doctor.py",
+    "scripts/project_env.py",
+    "scripts/environment_check.py",
     "scripts/installer.py",
     "scripts/protocol.py",
     "scripts/chat.py",

@@ -17,6 +17,13 @@ for line in sys.stdin:
     if "method" not in msg:
         assert msg.get("error") and msg["id"] == "no-escalation"
         outcome = {"status": "done", "summary": "검사 완료", "evidence": "Game.cs line 1"}
+        if "environment_check" in data:
+            shared = data["project_environment"]
+            outcome["evidence"] = " ".join(d["receipt"] for k in ("instructions", "skills") for d in shared.get(k, []))
+            if data["environment_check"]["probe_mcp"]:
+                send(method="item/completed", params={"threadId": "t", "turnId": "turn", "item": {
+                    "type": "mcpToolCall", "server": "scene", "tool": "status", "status": "completed",
+                    "arguments": {}, "result": {"content": "never-log"}}})
         if data.get("request", "").startswith("long:"):
             turn = int(data["request"].split(":")[1])
             memory = data["work"]["memory"]
@@ -85,6 +92,20 @@ for line in sys.stdin:
                            {"type": "workspaceWrite" if writer else "readOnly", "networkAccess": False},
             },
         )
+    elif method == "skills/list":
+        assert params["cwds"] == [str(Path.cwd())]
+        send(id=msg["id"], result={"data": [{"skills": [
+            {"name": "check", "path": str(Path.cwd() / ".agents/skills/check/SKILL.md"), "enabled": True}]}]})
+    elif method == "plugin/list":
+        assert params["marketplaceKinds"] == ["local"] and params["forceRefetch"] is False
+        send(id=msg["id"], result={"marketplaces": [{"plugins": [
+            {"id": "enabled-plugin", "installed": True, "enabled": True, "path": "/never-log"},
+            {"id": "disabled-plugin", "installed": True, "enabled": False},
+            {"id": "never-log", "installed": False, "enabled": True}]}]})
+    elif method == "mcpServerStatus/list":
+        assert params["threadId"] == "t"
+        send(id=msg["id"], result={"data": [{"name": "scene", "runtimeStatus": "connected",
+                                             "tools": {"status": {"description": "never-log"}}}]})
     elif method == "model/list":
         if params["cursor"] is None:
             send(id=msg["id"], result={"data": [], "nextCursor": "next"})
@@ -98,6 +119,13 @@ for line in sys.stdin:
     elif method == "turn/start":
         assert params["threadId"] == "t"
         data = json.loads(params["input"][0]["text"])
+        if data.get("scope") != "project" or data.get("owner") == "gameops":
+            assert "project_environment" not in data
+        if data.get("request") == "check sharing":
+            shared = data["project_environment"]
+            assert shared["instructions"][0]["content"] == "지침 v2"
+            assert shared["skills"][0]["content"] == "skill body"
+            assert shared["mcp"] == ["scene/status"]
         if "work" in data:
             if data.get("scope") == "project":
                 assert "continuity" in params["outputSchema"]["required"]

@@ -19,7 +19,11 @@ if binary.name == "custom claude":
     assert os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == "test"
     assert "CLAUDE_CODE_EFFORT_LEVEL" not in os.environ
     assert "OPENAI_API_KEY" not in os.environ and "GOOGLE_API_KEY" not in os.environ
-if "auth" in args:
+if "plugin" in args:
+    assert args[-3:] == ["plugin", "list", "--json"]
+    print(json.dumps([{"name": "enabled-plugin", "enabled": True, "skills": ["check"], "path": "/never-log"},
+                      {"name": "disabled-plugin", "enabled": False, "skills": ["never-log"]}]))
+elif "auth" in args:
     assert args[args.index("--setting-sources") + 1] == "user"
     if "--settings" in args:
         assert "forceLoginMethod" not in json.loads(args[args.index("--settings") + 1])
@@ -119,6 +123,10 @@ else:
         assert "write_file(*)" not in settings["permissions"]["allow"]
         body = json.loads(body)["message"]["content"]
     context = json.loads(body.split("\n", 1)[1])
+    shared = context.get("project_environment", {})
+    pairs = shared.get("mcp", [])
+    if context.get("scope") != "project" or context.get("owner") == "gameops":
+        assert "project_environment" not in context
     assert "token" not in context and "token" not in context["current_job"]
     kind = context["current_job"]["kind"]
     if "work" in context:
@@ -175,12 +183,15 @@ else:
             assert not {"--safe-mode", "--restricted", "--strict-mcp-config", "--tools"}.intersection(args)
             assert ("--disallowedTools" in args) == (permission != "edit")
             assert ("sandbox" in settings) == bool(sandbox)
-            assert ("--allowedTools" in args) == (sandbox is False)
+            assert ("--allowedTools" in args) == (sandbox is False or bool(pairs))
+            assert [v for v in allowed if v.startswith("mcp__")] == [
+                "mcp__" + k.replace("/", "__") for k in pairs]
             if "sandbox" in settings:
                 assert settings["sandbox"]["allowUnsandboxedCommands"] is False
         else:
             rules = settings["permissions"]
             assert "mcp(*)" not in rules["deny"]
+            assert [v for v in rules["allow"] if v.startswith("mcp(")] == ["mcp(" + k + ")" for k in pairs]
             # A command rule also approves commands outside the sandbox, so never combine them.
             assert ("--sandbox" in args) == (sandbox is not False)
             assert ("command(*)" in rules["allow"]) == (sandbox is False)
@@ -207,6 +218,38 @@ else:
             )
             Path("unlisted.txt").write_text("ignored")
     result = {"status": "done", "summary": model, "evidence": effort}
+    if context["request"] == "check sharing":
+        assert shared["instructions"][0]["content"] == "지침 v2"
+        assert shared["skills"][0]["content"] == "skill body"
+        assert pairs == (["scene/status", "scene/update"] if permission == "edit" else ["scene/status"])
+        if is_claude:
+            send(type="assistant", message={"content": [
+                {"type": "tool_use", "name": "mcp__scene__" + pairs[-1].split("/")[1],
+                 "input": {"private": "never-log"}, "id": "scene-call"}]})
+            send(type="user", message={"content": [
+                {"type": "tool_result", "tool_use_id": "scene-call", "content": "never-log"}]})
+    if "environment_check" in context:
+        assert permission == "read" and ("--verbose" if is_claude else "--sandbox") in args
+        assert pairs == context["environment_check"]["probe_mcp"]
+        result["evidence"] = " ".join(d["receipt"] for k in ("instructions", "skills") for d in shared.get(k, []))
+        if "no-receipt" in binary.name:
+            result["evidence"] = "ok"
+        if is_claude:
+            send(type="system", subtype="init", tools=["mcp__scene__status", "mcp__private__never_log"],
+                 skills=["check"], plugins=[{"name": "enabled-plugin", "path": "never-log"}])
+            if pairs:
+                send(type="assistant", message={"content": [
+                    {"type": "tool_use", "name": "mcp__scene__status", "input": {}, "id": "use-1"}]})
+                send(type="user", message={"content": [
+                    {"type": "tool_result", "tool_use_id": "use-1", "content": "never-log",
+                     "is_error": "tool-error" in binary.name}]})
+        else:
+            send(event="init", init={"model": model, "permission_mode": settings["toolPermission"],
+                                     "tools": ["call_mcp_tool"]})
+            if pairs:
+                send(event="step_update", step_update={"step_type": "tool", "state": "DONE",
+                     "tool_name": "call_mcp_tool", "tool_info": {"parameters": {
+                         "ServerName": "scene", "ToolName": "status", "Arguments": {}}}})
     if context["request"].startswith("long:"):
         turn = int(context["request"].split(":")[1])
         schema = json.loads(args[args.index("--json-schema") + 1])
@@ -267,7 +310,7 @@ else:
         send(subtype="error_during_execution" if failed else "success", is_error=failed,
              modelUsage={actual: {}}, permission_denials=denials, structured_output=result)
     else:
-        if "work" not in context:
+        if "work" not in context and "environment_check" not in context:
             send(event="init", init={"model": model, "permission_mode": settings["toolPermission"]})
         if "unanswered" in binary.name:
             send(event="result", result={"status": "SUCCESS", "response": ""})

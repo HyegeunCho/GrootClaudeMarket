@@ -28,6 +28,8 @@ GENERAL = {
     "setup": "발신 플러그인 설치와 프로젝트 등록",
     "init": "프로젝트 등록",
     "doctor": "설치 및 CLI 진단",
+    "environment": "수신 CLI별 프로젝트 지침·스킬·MCP 공유 설정과 조회",
+    "doctor --environment": "공유 설정 점검. --native로 설치 목록 조회, --live로 모델 수신 검증",
     "defaults": "에이전트별 기본 모델·추론 강도 설정",
     "permissions": "프로젝트 쓰기 권한 설정",
     "cli-config": "CLI 설정 파일 생성",

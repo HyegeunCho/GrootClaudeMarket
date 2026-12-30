@@ -13,6 +13,8 @@ import threading
 import time
 from pathlib import Path
 
+import project_env
+from environment_check import Evidence
 from locking import exclusive
 from progress import Progress, stream
 from continuity import MEMORY_RULES
@@ -393,7 +395,7 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None, p
         if context["owner"] == GAMEOPS and context["current_job"]["kind"] != "implement"
         else OUTPUT_SCHEMA
     )
-    if progress:
+    if progress and "work" in context:
         schema = PROJECT_SCHEMA if "memory" in context["work"] else WORK_SCHEMA
     writable = context["current_job"]["kind"] == "implement"
     discover = context.get("project_ref") == "discover"
@@ -444,8 +446,9 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None, p
             "Run shell commands only inside the terminal sandbox. Never request execution outside it: "
             "an unanswered approval ends this task without a result. " + instructions
         )
-    if progress:
+    if progress and "work" in context:
         instructions = WORK_RULES + " " + (MEMORY_RULES if schema is PROJECT_SCHEMA else "") + instructions
+    tools = context.get("project_environment", {}).get("mcp", []) if direct and not discover else []
     if agent == "claude":
         model = profile.get("model", "sonnet")
         args = [
@@ -459,10 +462,12 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None, p
             json.dumps(schema),
         ]
         if direct:
+            allowed = [] if confined else ["Bash", "PowerShell", "WebFetch", "WebSearch"]
+            allowed.extend("mcp__" + tool.replace("/", "__") for tool in tools)
             args.extend(
                 [
                     *claude_project_flags(permission, confined),
-                    *([] if confined else ["--allowedTools", "Bash,PowerShell,WebFetch,WebSearch"]),
+                    *(["--allowedTools", ",".join(allowed)] if allowed else []),
                     "--permission-prompts",
                     "none",
                     "--permission-mode",
@@ -530,6 +535,7 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None, p
         artifacts = confined and permission == "test"
         settings["permissions"]["allow"] += [f"write_file({cwd})"] if artifacts else []
         settings["permissions"]["deny"] = [] if writable or artifacts else ["write_file(*)"]
+        settings["permissions"]["allow"].extend(f"mcp({tool})" for tool in tools)
     args = [
         "--no-server",
         *(["--disable-slash-commands"] if not direct else ["--sandbox"] if confined else []),
@@ -676,6 +682,23 @@ def execute(store, claim, profile):
     direct = context.get("scope") == "project"
     discovery = context.get("project_ref") == "discover"
     agent = store.agent
+    observed = {}
+    events = progress
+    if direct and context["owner"] != GAMEOPS:
+        policy = store.run("environments").get(agent)
+        if policy:
+            shared = project_env.load(store.root, policy, claim["permission"])
+            context["project_environment"] = shared
+            if shared.get("mcp"):
+                observed["mcp"] = {pair: {"call": "unverified"} for pair in shared["mcp"]}
+                events = Evidence(observed["mcp"], progress=progress)
+                if not progress:
+                    # Stream external queue events without extending the fixed lease.
+                    deadline = time.monotonic() + QUEUE_LIMIT
+                    active = check
+
+                    def check():
+                        return time.monotonic() < deadline and active()
     profile = normalize_profile(agent, profile)
     binary = executable(agent, profile.get("model"), store.root)
     if agent == "codex":
@@ -694,9 +717,12 @@ def execute(store, claim, profile):
                 project_permission=claim["permission"] if direct else None,
                 sandbox=claim["sandbox"],
             )
+            server.progress = events
             result = server.execute(tid, context)
             if server.thread_model:
-                store.run("observe", job_id=claim["job_id"], observed={"model": server.thread_model})
+                observed["model"] = server.thread_model
+            if observed:
+                store.run("observe", job_id=claim["job_id"], observed=observed)
             return result
     with tempfile.TemporaryDirectory() as tmp:
         if agent == "claude":
@@ -711,9 +737,8 @@ def execute(store, claim, profile):
     require(check(), "Job stopped or write permission revoked")
     if direct or discovery:
         require(current_snapshot(store.root, context) == context["snapshot"], "Project file hints changed")
-        observed = {}
         context["current_job"].update(profile)
-        result = invoke(agent, binary, store.root, profile, context, check=check, observed=observed, progress=progress)
+        result = invoke(agent, binary, store.root, profile, context, check=check, observed=observed, progress=events)
         schema = ANSWER_SCHEMA if discovery else (PROJECT_SCHEMA if progress else OUTPUT_SCHEMA)
         require(
             result_fields(result, schema), "Invalid CLI result fields"
