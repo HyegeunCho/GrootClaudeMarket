@@ -38,6 +38,8 @@ FILES = (
     "scripts/project_env.py",
     "scripts/environment_check.py",
     "scripts/installer.py",
+    "scripts/media_policy.py",
+    "scripts/media.py",
     "scripts/protocol.py",
     "scripts/chat.py",
     "scripts/work.py",
@@ -48,6 +50,7 @@ FILES = (
     "scripts/receivers.py",
     "scripts/store.py",
     "skills/agent-bridge/SKILL.md",
+    "references/media-observation.md",
 )
 # The name never contains a version. Every update reuses the one catalog and registration.
 MARKET = "agent-bridge-desktop"

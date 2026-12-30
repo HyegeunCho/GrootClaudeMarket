@@ -12,14 +12,14 @@
     {
       "name": "multi-agent",
       "source": "./plugins/multi-agent",
-      "description": "Claude Code, Codex, Antigravity에서 독립 검증, 병렬 분담, 후보 비교, 익명 심사, 분야별 검토를 실행하거나 자동 선택합니다. 다른 앱을 지정하면 Agent Bridge를 선택적으로 사용합니다.",
+      "description": "Claude Code, Codex, Antigravity에서 독립 검증, 영상·오디오 검수, 병렬 분담, 후보 비교, 익명 심사, 분야별 검토를 실행하거나 자동 선택합니다. 다른 앱을 지정하면 Agent Bridge를 선택적으로 사용합니다.",
       "category": "skill",
       "keywords": ["multi-agent", "subagents", "orchestration", "review", "best-of", "agent-bridge"]
     },
     {
       "name": "agent-bridge",
       "source": "./plugins/agent-bridge",
-      "description": "Claude Code, Codex, Antigravity의 데스크톱 또는 대화형 CLI에서 업무를 나눠 비대화형 CLI로 실행하고 현재 채팅에서 결과와 근거를 취합합니다. 자동 체크포인트로 다른 채팅에서 업무를 이어가며 누적 맥락 조회·삭제, 도움말, 프로젝트별 샌드박스 설정, 요청별 권한·모델·추론 강도, 계정 사용량 조회와 GameOps 연동을 지원합니다.",
+      "description": "Claude Code, Codex, Antigravity의 데스크톱 또는 대화형 CLI에서 업무를 나눠 비대화형 CLI로 실행하고 현재 채팅에서 결과와 근거를 취합합니다. 영상·오디오 관찰과 응답 오류 복구, 프로젝트별 실행 환경 공유, 자동 체크포인트로 다른 채팅에서 업무를 이어가며 누적 맥락 조회·삭제, 도움말, 프로젝트별 샌드박스 설정, 요청별 권한·모델·추론 강도, 계정 사용량 조회와 GameOps 연동을 지원합니다.",
       "category": "skill",
       "keywords": ["agent-bridge", "mcp", "codex", "claude-code", "antigravity", "gameops", "review", "qa"]
     },

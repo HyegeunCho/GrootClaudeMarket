@@ -11,6 +11,7 @@ description: Multi-Agent를 사용해 작업에 맞는 협업 방식을 고르�
 
 | 필요한 결과 | 사용할 절차 |
 |---|---|
+| 녹화 영상·오디오 관찰, 동기화 또는 수정 전후 비교 | [미디어 검수](../../references/media-qa.md)와 [Verify](../verify/SKILL.md) |
 | 기존 변경에 대한 여러 분야의 지적 사항 | [Review](../review/SKILL.md) |
 | 기존 결과나 새 구현이 원래 조건을 충족하는지 독립적으로 판정 | [Verify](../verify/SKILL.md) |
 | 여러 해법 중 같은 자동 검사와 비교 지표로 고를 최적안 | [Best of N](../best-of/SKILL.md) |

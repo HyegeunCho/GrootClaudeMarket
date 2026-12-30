@@ -170,7 +170,43 @@ def projects(fixed=None):
     return {"projects": sorted(result, key=lambda item: item["project"]), "invalid": invalid}
 
 
+class InvalidResult(ValueError):
+    """Keep only the worker's display fields, never its raw transport or tools."""
+    def __init__(self, reason, result):
+        self.fields = {k: result[k] for k in ("summary", "evidence")
+                       if isinstance(result.get(k), str) and 0 < len(result[k]) <= 32768
+                       and not re.search(r"[\ud800-\udfff]", result[k])} if isinstance(result, dict) else {}
+        super().__init__(reason)
+
+
+def validate_result(result, role, statuses=RESULTS):
+    if not isinstance(result, dict) or result.get("status") not in statuses:
+        raise InvalidResult("Invalid status for this worker", result)
+    for field in ("summary", "evidence"):
+        value = result.get(field)
+        if not isinstance(value, str):
+            raise InvalidResult(f"{field}: expected string", result)
+        if re.search(r"[\ud800-\udfff]", value):
+            raise InvalidResult(f"{field}: invalid Unicode", result)
+        if len(value) > 4000:
+            raise InvalidResult(f"{field}: {len(value)} characters exceeds 4000", result)
+        if field == "summary" and not value.strip():
+            raise InvalidResult("summary: empty after stripping whitespace", result)
+    if role in ("qa", "review") and result["status"] in ("done", "changes_requested") and not result["evidence"].strip():
+        raise InvalidResult("evidence: Provide review or test evidence", result)
+
+
 def upgrade(con):
+    con.execute("""CREATE TABLE IF NOT EXISTS media_tasks(
+        task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, sender TEXT NOT NULL, issue TEXT NOT NULL,
+        request_id TEXT NOT NULL, digest TEXT NOT NULL, batch TEXT NOT NULL, spec TEXT NOT NULL, calls INTEGER NOT NULL)""")
+    # An older chat worker could otherwise reopen a paused task and transmit the original file.
+    con.execute("""CREATE TRIGGER IF NOT EXISTS protect_media_claim
+        BEFORE UPDATE OF state ON jobs WHEN NEW.state='chat_claiming' AND OLD.state!='media_claiming'
+        AND EXISTS(SELECT 1 FROM media_tasks WHERE task=NEW.task)
+        BEGIN SELECT RAISE(ABORT, 'Upgrade Agent Bridge for media observation'); END""")
+    con.execute("""CREATE TABLE IF NOT EXISTS rejected_results(
+        job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, fields TEXT NOT NULL, expires INTEGER NOT NULL)""")
     con.execute("""CREATE TABLE IF NOT EXISTS project_environment(
                 agent TEXT PRIMARY KEY, policy TEXT NOT NULL)""")
     for schema in (REGISTRATION, OPTIONS, CLI_MODES, CLI_GUARD, POLICIES, OBSERVATIONS,
@@ -478,6 +514,7 @@ class Store(Work):
                     raise RegistrationEnded("Unregistered workspace. Run bridge.py init to re-enable.")
                 self.generation = registration["generation"]
                 self.seed_memory()
+                self.db.execute("DELETE FROM rejected_results WHERE expires<=?", (int(time.time()),))
         except Exception:
             self.db.close()
             raise
@@ -605,6 +642,7 @@ class Store(Work):
             "gameops_protocol": 1,
             "project_protocol": 1,
             "environment_protocol": 1,
+            **({"media_protocol": 1} if self.agent in AGENTS else {}),
             "environments": self.environments() if self.agent != GAMEOPS else {},
             "automatic": bool(self.config["automatic"]),
             "allow_write": bool(self.config["writable"]),
@@ -848,8 +886,12 @@ class Store(Work):
         labels = [t["label"] for t in tasks]
         require(all(label.strip() for label in labels), "Empty task label")
         require(len(labels) == len(set(labels)), "Duplicate task label")
+        import media_policy
+        replay, media = media_policy.batch(self, tasks)
+        if replay:
+            return self.get_group_status(replay)
         images = set()
-        for item in tasks:
+        for index, item in enumerate(tasks):
             params = dict(item)
             label = params.pop("label")
             output = params.pop("png_output", None)
@@ -861,8 +903,11 @@ class Store(Work):
                         and lock_key(output) not in images, "Choose a new, unique PNG output path")
                 images.add(lock_key(output))
                 params["files"] = list(dict.fromkeys([*params.get("files", []), output]))
+            spec = params.pop("media", None)
             approval = params.pop("require_approval", 0)
             item = self.request_task(**params, _chat=(group_id, label, self.generation, output))
+            if spec:
+                media_policy.reserve(self, item["id"], spec, *media[index])
             if approval:
                 self.hold(self.task(item["id"]), "waiting_approval", "Approve the requested assignment before execution?")
         # Validate the whole batch before exporting or starting any job.
@@ -1007,6 +1052,14 @@ class Store(Work):
             "jobs": jobs, **self.work_state(task)
         }
 
+    def charge_media(self, job_id, token):
+        import media_policy
+        job = self.active(job_id, token)
+        task = job["task"]
+        row = self.one("SELECT spec,sender FROM media_tasks WHERE task=?", task)
+        self.db.execute("UPDATE media_tasks SET calls=calls+1 WHERE task=?", (task,))
+        return media_policy.budget(self, json.loads(row["spec"]), row["sender"], charging=True)
+
     def get_context(self, task_id):
         status = self.get_status(task_id)
         output = self.rows("SELECT png_output FROM chat_tasks WHERE task=? AND png_output IS NOT NULL", task_id)
@@ -1015,6 +1068,10 @@ class Store(Work):
         task = self.task(task_id)
         if "group_id" in status:
             status["work"] = self.work_context(task)
+            media = self.rows("SELECT spec,digest,calls FROM media_tasks WHERE task=?", task_id)
+            if media:
+                row = media[0]
+                status["media"] = dict(json.loads(row["spec"]), sha256=row["digest"], calls=row["calls"])
         for job in status["jobs"]:
             result = self.one("SELECT result FROM jobs WHERE id=?", job["id"])["result"]
             if result:
@@ -1079,6 +1136,8 @@ class Store(Work):
             "INSERT INTO locks VALUES(?,?,?)",
             [(key, job_id, can_write({**job, **profile})) for key in keys],
         )
+        if chat and self.rows("SELECT 1 FROM media_tasks WHERE task=?", task["id"]):
+            self.db.execute("UPDATE jobs SET state='media_claiming' WHERE id=?", (job_id,))
         self.db.execute("UPDATE jobs SET state=? WHERE id=?", ("chat_claiming" if chat else "policy_claiming", job_id))
         token = secrets.token_hex(16)
         self.db.execute(
@@ -1121,6 +1180,22 @@ class Store(Work):
         return not task.get("stop_requested") and (
             bool(self.config["writable"]) or not can_write({**job, **self.job_profile(job)}))
 
+    def get_rejected_result(self, task_id, job_id):
+        task = self.work_task(task_id)
+        require(task["owner"] == self.agent, "Only the original sender can recover a rejected response")
+        row = self.one("""SELECT r.fields,r.expires FROM rejected_results r JOIN jobs j ON j.id=r.job
+                          WHERE j.task=? AND r.job=? AND r.expires>?""", task_id, job_id, self.now)
+        return {"untrusted": True, "fields": json.loads(row["fields"]), "expires": row["expires"]}
+
+    def reject_result(self, job_id, token, failure):
+        job = self.active(job_id, token)
+        recoverable = failure.fields and self.rows("SELECT 1 FROM chat_tasks WHERE task=?", job["task"])
+        if recoverable:
+            self.db.execute("INSERT OR REPLACE INTO rejected_results VALUES(?,?,?)",
+                            (job_id, json.dumps(failure.fields), self.now + DAY))
+        return self.submit_result(job_id, token, "blocked", "Worker response failed validation.",
+                                  str(failure) + (" (get_rejected_result available for 24h)" if recoverable else ""))
+
     def submit_result(self, job_id, token, status, summary, evidence="", answer=None, continuity=None,
                       memory_base=None):
         job = self.active(job_id, token)
@@ -1134,18 +1209,9 @@ class Store(Work):
             return self.get_status(task["id"])
         if not held and not self.continue_job(job_id, token):
             status, summary, evidence, answer = "blocked", "Stopped. Inspect any partial edits.", "", None
-        require(
-            status in RESULTS
-            and isinstance(summary, str)
-            and 0 < len(summary.strip()) <= 4000
-            and isinstance(evidence, str)
-            and len(evidence) <= 4000,
-            "Invalid result",
-        )
+        validate_result(dict(status=status, summary=summary, evidence=evidence), role)
         if role == "implement":
             require(status != "changes_requested", "Use blocked for an incomplete implementation")
-        if role in ("qa", "review") and status != "blocked":
-            require(evidence.strip(), "Provide review or test evidence")
         details = {"status": status, "summary": summary, "evidence": evidence}
         if continuity is not None and status in ("done", "changes_requested") and task.get("scope") == "project":
             details["continuity"] = clean_update(continuity)

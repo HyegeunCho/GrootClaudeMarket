@@ -35,6 +35,18 @@ class ToolTest(unittest.TestCase):
         return json.loads(proc.stdout)
 
 
+class Media(ToolTest):
+    def test_avsync_bounds_and_uncertainty(self):
+        base = dict(allowed_ms=[0, 30], frame_pts_ms=[600, 600], waveform_onset_ms=[612, 625])
+        self.assertEqual(self.cli("avsync", base)["verdict"], "pass")
+        self.assertEqual(self.cli("avsync", dict(base, waveform_onset_ms=[642, 655]))["verdict"], "fail")
+        self.assertEqual(self.cli("avsync", dict(base, waveform_onset_ms=[618, 641]))["verdict"], "unknown")
+        self.assertEqual(self.cli("avsync", dict(base, waveform_onset_ms=None))["verdict"], "unknown")
+        self.assertEqual(self.cli("avsync", dict(base, bias_ms=[5, 20]))["delay_ms"], [-8, 20])
+        for patch in (dict(frame_pts_ms=[20, 10]), dict(waveform_onset_ms=[False, 1]), dict(model_ms=1100)):
+            self.cli("avsync", dict(base, **patch), code=2)
+
+
 class Lanes(ToolTest):
     def test_shared_reads_and_prefix_siblings(self):
         result = self.cli("lanes", {

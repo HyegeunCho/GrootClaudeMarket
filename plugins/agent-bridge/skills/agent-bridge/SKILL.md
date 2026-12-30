@@ -1,11 +1,16 @@
 ---
 name: agent-bridge
-description: Claude Code, Codex, Antigravity의 데스크톱 앱과 대화형 CLI에서 사용자가 지정한 업무를 비대화형 CLI에 배정하고 현재 채팅에서 결과와 근거를 종합한다. 다른 앱이나 새 채팅에서 작업 이어받기, agent-bridge help, agent-bridge memory, agent-bridge status, 도움말, 자동 체크포인트와 누적 맥락 조회·삭제, 실시간 진행 확인, 일시정지·추가 지시·승인·재개, 프로젝트 등록, CLI 설정, 권한·모델·추론 강도, 계정·사용량·크레딧 조회에도 사용한다. 일반 업무를 임의로 위임하지 않는다.
+description: Claude Code, Codex, Antigravity의 데스크톱 앱과 대화형 CLI에서 사용자가 지정한 업무를 비대화형 CLI에 배정하고 현재 채팅에서 결과와 근거를 종합한다. 영상·오디오 독립 관찰, 응답 복구, 다른 앱이나 새 채팅에서 작업 이어받기, agent-bridge help, agent-bridge memory, agent-bridge status, 도움말, 자동 체크포인트와 누적 맥락 조회·삭제, 실시간 진행 확인, 일시정지·추가 지시·승인·재개, 프로젝트 등록, CLI 설정, 권한·모델·추론 강도, 계정·사용량·크레딧 조회에도 사용한다. 일반 업무를 임의로 위임하지 않는다.
 ---
 
 # Agent Bridge
 
 현재 앱에 등록된 agent-bridge MCP를 사용한다. 도움말은 프로젝트 등록 없이 바로 조회한다. 다른 앱의 신원으로 발신하지 않는다. 위임할 때는 현재 작업 폴더의 절대 경로를 `project`로 넣어 `resolve_project`를 호출한다. 이후에는 반환된 루트와 그 기준 상대 파일명을 사용한다. 등록되지 않은 폴더나 다른 프로젝트를 추측해서 사용하지 않는다. 사용자가 등록 목록을 요청할 때만 인수 없이 `list_projects`를 호출한다.
+
+## 영상·오디오 및 응답 복구
+
+- 영상·소리 분석이나 수정 전후 검수를 맡길 때 [미디어 관찰](../../references/media-observation.md)을 먼저 따른다. 독립 관찰에는 일반 대화 재사용 규칙을 적용하지 않는다.
+- 응답 형식 오류에 `get_rejected_result`가 표시되면 원래 발신자가 24시간 내에 해당 `task_id`와 `job_id`로 보존된 필드를 조회할 수 있다. 검증 실패 자료임을 표시하고 자동 재전송하거나 성공으로 바꾸지 않는다.
 
 ## 현재 채팅에서 분배와 취합
 

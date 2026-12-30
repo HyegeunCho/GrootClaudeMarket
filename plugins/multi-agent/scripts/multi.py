@@ -40,6 +40,32 @@ def path_key(root, name):
     return key, inode
 
 
+def avsync(data):
+    """Compare local event intervals on the same recording clock. No model timestamps."""
+    required = {"frame_pts_ms", "waveform_onset_ms", "allowed_ms"}
+    require(isinstance(data, dict) and required <= data.keys() <= required | {"bias_ms"},
+            "Supply frame_pts_ms, waveform_onset_ms, allowed_ms and optional bias_ms")
+    for key, pair in data.items():
+        if key in ("frame_pts_ms", "waveform_onset_ms") and pair is None:
+            continue
+        require(isinstance(pair, list) and len(pair) == 2 and
+                all(isinstance(n, Decimal) and n.is_finite() and abs(n) <= 86400000
+                    and n.as_tuple().exponent >= -6 for n in pair) and pair[0] <= pair[1],
+                f"Expected an ordered millisecond interval for {key}")
+    frame, sound = data["frame_pts_ms"], data["waveform_onset_ms"]
+    if frame is None or sound is None:
+        return {"delay_ms": None, "verdict": "unknown"}
+    bias = data.get("bias_ms", (0, 0))
+    low, high = sound[0] - frame[1] - bias[1], sound[1] - frame[0] - bias[0]
+    left, right = data["allowed_ms"]
+    verdict = "unknown"
+    if left <= low and high <= right:
+        verdict = "pass"
+    elif high < left or low > right:
+        verdict = "fail"
+    return {"delay_ms": [float(low), float(high)], "verdict": verdict}
+
+
 def lanes(plan):
     """Detect write/write and write/read conflicts in one concurrent group."""
     require(isinstance(plan, dict) and len(plan) >= 2, "Provide at least two owners")
@@ -190,7 +216,7 @@ def local_market(destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for check in (lanes, select, blind):
+    for check in (lanes, select, blind, avsync):
         commands.add_parser(check.__name__).set_defaults(check=check)
     commands.add_parser("workspaces").add_argument("--count", type=int, default=3)
     commands.add_parser("local-market").add_argument("destination")

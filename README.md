@@ -6,7 +6,7 @@
 
 | 플러그인 | 설명 | 구성 요소 |
 |---------|------|----------|
-| [`multi-agent`](plugins/multi-agent/README.md) | Claude Code, Codex, Antigravity에서 독립 검증, 병렬 분담, 후보 비교, 익명 심사, 분야별 검토를 실행하거나 자동 선택 | skills, scripts |
+| [`multi-agent`](plugins/multi-agent/README.md) | Claude Code, Codex, Antigravity에서 독립 검증, 영상·오디오 검수, 병렬 분담, 후보 비교, 익명 심사, 분야별 검토를 실행하거나 자동 선택 | skills, scripts |
 | [`agent-bridge`](plugins/agent-bridge/README.md) | Codex·Claude Code·Antigravity에 구현·검토·QA를 맡기고 현재 채팅에서 결과 확인. 프로젝트별 샌드박스 설정, 앱 간 업무 이어받기와 GameOps 연동 지원 | skill, MCP, CLI |
 | `clean-architecture-ddd` | 클린 아키텍처와 DDD 기반 Feature 구현 지침 | skills, commands |
 | `workflow-documenter` | 작업 워크플로우를 마크다운으로 문서화 | skills, agents |
@@ -28,6 +28,8 @@ $multi-agent:auto --plan 변경한 보상 로직을 여러 관점에서 검토�
 ### agent-bridge
 
 Claude Code, Codex, Antigravity의 데스크톱 앱과 대화형 CLI에서 [업무를 나누고 현재 채팅으로 결과를 모읍니다](plugins/agent-bridge/README.md#현재-채팅에서-업무-나누기). 위임된 업무는 비대화형 CLI에서 실행합니다. [실시간 진행 확인과 작업 중 추가 지시·승인](plugins/agent-bridge/README.md#진행-확인과-업무-이어받기)을 지원하고, [자동 체크포인트와 누적 요약](plugins/agent-bridge/README.md#자동-체크포인트와-누적-요약)으로 다른 채팅에서도 업무를 이어갈 수 있습니다. “여기서 C”는 현재 채팅이 수행하고, 이름으로 지정한 에이전트는 별도 CLI에서 실행합니다.
+
+[영상·오디오 관찰](plugins/agent-bridge/references/media-observation.md)에서는 허용한 구간의 화면과 소리만 별도 작업으로 검수합니다. [수정 전후 비교와 동기화 판정](plugins/multi-agent/references/media-qa.md)은 Multi-Agent Verify에서 진행합니다.
 
 **3.3.1부터 기존 프로젝트를 포함해 프로젝트 범위의 수정·테스트는 샌드박스가 기본으로 꺼져 있습니다.** 프로젝트 외부 쓰기와 네트워크 접근을 제한하려면 작업을 맡기기 전에 [프로젝트별 샌드박스](plugins/agent-bridge/README.md#샌드박스)를 켜세요.
 

@@ -14,14 +14,16 @@ import time
 from pathlib import Path
 
 import project_env
+import media
 from environment_check import Evidence
 from locking import exclusive
 from progress import Progress, stream
 from continuity import MEMORY_RULES
-from receivers import PROJECT_SCHEMA, WORK_RULES, WORK_SCHEMA, result_fields, stop_tree
+from receivers import PROJECT_SCHEMA, WORK_RULES, WORK_SCHEMA, check_worker_result, stop_tree
 from receivers import ANSWER_SCHEMA, OUTPUT_SCHEMA, QUEUE_LIMIT, AppServer, codex_binary, lease_check, project_rules
 from store import (
     AGENTS,
+    InvalidResult,
     GAMEOPS,
     LEVELS,
     RegistrationEnded,
@@ -449,6 +451,11 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None, p
     if progress and "work" in context:
         instructions = WORK_RULES + " " + (MEMORY_RULES if schema is PROJECT_SCHEMA else "") + instructions
     tools = context.get("project_environment", {}).get("mcp", []) if direct and not discover else []
+    if isinstance(progress, media.Observation):
+        schema = media.OUTPUT
+        instructions = ("Use only the built-in file reader for each listed file, including audio if possible. "
+                        "Return only JSON matching " + json.dumps(schema) + "\n"
+                        + progress.prompt(progress.samples))
     if agent == "claude":
         model = profile.get("model", "sonnet")
         args = [
@@ -538,6 +545,7 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None, p
         settings["permissions"]["allow"].extend(f"mcp({tool})" for tool in tools)
     args = [
         "--no-server",
+        *(["--conversation", progress.session] if isinstance(progress, media.Observation) and progress.session else []),
         *(["--disable-slash-commands"] if not direct else ["--sandbox"] if confined else []),
         *(["--model", profile["model"]] if profile.get("model") else []),
         *(["--effort", profile["effort"]] if profile.get("effort") else []),
@@ -575,6 +583,8 @@ def invoke(agent, binary, cwd, profile, context, *, check=None, observed=None, p
         "structured_output" in result,
         "Antigravity stopped without a result. It may have used a tool that needs approval.",
     )
+    if isinstance(progress, media.Observation):
+        progress.confirm(events)
     return result["structured_output"]
 
 
@@ -603,17 +613,7 @@ def isolated_job(store, claim, binary, profile, context):
         schema = (
             ANSWER_SCHEMA if context["owner"] == GAMEOPS and claim["kind"] != "implement" else OUTPUT_SCHEMA
         )
-        require(
-            result_fields(result, schema), "Invalid CLI result fields"
-        )
-        require(
-            result["status"] in (WORK_SCHEMA if progress else schema)["properties"]["status"]["enum"]
-            and isinstance(result["summary"], str)
-            and 0 < len(result["summary"].strip()) <= 4000
-            and isinstance(result["evidence"], str)
-            and len(result["evidence"]) <= 4000,
-            "Invalid CLI result",
-        )
+        check_worker_result(result, WORK_SCHEMA if progress else schema, claim["kind"])
         if result.get("answer") == "" and result["status"] != "done":
             result.pop("answer")
         if claim["kind"] != "implement" or result["status"] != "done":
@@ -655,6 +655,44 @@ def isolated_job(store, claim, binary, profile, context):
                     shutil.copymode(destination, staged)
                 os.replace(staged, destination)
         return result
+
+
+def observe_media(store, claim, profile, binary, check, cwd):
+    agent = store.agent
+    observer = media.Observation(store, claim, cwd, lambda name: resolve_binary(name, store.root))
+    observed = {"media": observer.receipt}
+    # Never serialize the original task, even for paused, steered or resumed assignments.
+    context = {"owner": "observer", "current_job": {"kind": "qa", "permission": "read", **profile}}
+    with contextlib.ExitStack() as stack:
+        if agent == "codex":
+            server = stack.enter_context(contextlib.closing(AppServer(
+                binary, cwd, env=environment(agent), inherit=observer.inherit)))
+            auth = server.identity(server.initialize())
+            server.check = check
+            tid = server.open_thread(cwd, "qa", model=profile.get("model"), blind=True)
+            server.progress = observer
+            observed["model"] = server.thread_model
+        elif agent == "claude":
+            auth = claude_auth(binary, cwd, permission="read")
+        else:
+            auth = agy_auth(binary, cwd)
+            if auth["auth"] != "api" and profile.get("model"):
+                profile = gemini_plan(binary, cwd, profile)
+        store.run("record_auth", job_id=claim["job_id"], auth=auth, command=Path(binary).name)
+        require(check(), "Media observation stopped")
+        observer.bind(agent, binary, profile, auth)
+        observer.receipt["reserved_or_used"] = store.run("charge_media", job_id=claim["job_id"], token=claim["token"])
+        try:
+            if agent == "codex":
+                raw = server.execute(tid, context, observer=observer)
+            else:
+                raw = invoke(agent, binary, cwd, profile, context, check=check, observed=observed, progress=observer)
+            result = observer.result(raw)
+            if result["status"] == "done" and observer.receipt.get("session_available"):
+                media.CACHE.remember(claim["context"]["id"], observer.binding, observer.session)
+            return result
+        finally:
+            store.run("observe", job_id=claim["job_id"], observed=observed)
 
 
 def execute(store, claim, profile):
@@ -701,6 +739,9 @@ def execute(store, claim, profile):
                         return time.monotonic() < deadline and active()
     profile = normalize_profile(agent, profile)
     binary = executable(agent, profile.get("model"), store.root)
+    if "media" in context:
+        with tempfile.TemporaryDirectory() as tmp:
+            return observe_media(store, claim, profile, binary, check, Path(tmp).resolve())
     if agent == "codex":
         with contextlib.closing(AppServer(
             binary, store.root, env=environment(agent), inherit=progress.inherit if progress else ()
@@ -740,9 +781,7 @@ def execute(store, claim, profile):
         context["current_job"].update(profile)
         result = invoke(agent, binary, store.root, profile, context, check=check, observed=observed, progress=events)
         schema = ANSWER_SCHEMA if discovery else (PROJECT_SCHEMA if progress else OUTPUT_SCHEMA)
-        require(
-            result_fields(result, schema), "Invalid CLI result fields"
-        )
+        check_worker_result(result, schema, claim["kind"])
         if discovery and result["status"] != "done" and result["answer"] == "":
             result.pop("answer")
         store.run("observe", job_id=claim["job_id"], observed=observed)
@@ -788,6 +827,8 @@ def run_claim(store, claim):
         if "continuity" in result:
             receipt["memory_base"] = claim["context"]["work"]["memory"].get("task_id", "")
         store.run("submit_result", **receipt, **result)
+    except InvalidResult as exc:
+        store.run("reject_result", **receipt, failure=exc)
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, RuntimeError, subprocess.SubprocessError) as exc:
         reason = str(exc)[:240] if type(exc) is ValueError else "CLI response or execution error"
         store.run(

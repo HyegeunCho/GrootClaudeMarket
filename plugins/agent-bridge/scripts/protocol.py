@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import doctor
+import media_policy
 from memory_admin import MEMORY_TOOLS, help_info
 from chat import Chat
 from store import (
@@ -75,8 +76,8 @@ TOOLS = {
             "Delegate a user-authorized request. Checks run in parallel after implementation. "
             "max_revisions enables automatic edits by the implementer (sender for a review-only request). "
             "Extract model and effort only from explicit user instructions for THIS request. "
-            "Use the same conversation_id for follow-ups. Omitted fields use fresh defaults. "
-            "Project-wide discovery is the default. Use scope=files only when explicitly restricted.",
+            "Use conversation_id for general follow-ups. Omit for media. Omitted fields use fresh defaults. "
+            "Project-wide discovery is the default. For restricted files and media use scope=files.",
             {
                 "to": AGENT,
                 "kind": dict(TEXT, enum=list(KINDS)),
@@ -147,7 +148,7 @@ PNG_OUTPUT = dict(TEXT, maxLength=512, description="New project-relative PNG pat
 SINGLE = TOOLS["request_task"]["inputSchema"]
 MEMBER = {
     "type": "object", "additionalProperties": False,
-    "properties": {"label": LABEL, "png_output": PNG_OUTPUT,
+    "properties": {"label": LABEL, "png_output": PNG_OUTPUT, "media": media_policy.REQUEST,
                    "require_approval": {"type": "integer", "minimum": 0, "maximum": 1,
                                         "description": "Set to 1 to hold before any worker runs."},
                    **{k: v for k, v in SINGLE["properties"].items() if k != "project"}},
@@ -161,6 +162,8 @@ DECISION = dict(TASK, checkpoint_id=dict(TEXT, minLength=24, maxLength=24))
 NOTE = dict(TEXT, maxLength=4000)
 CID = dict(TEXT, minLength=24, maxLength=24)
 CHAT_TOOLS = {item["name"]: item for item in (
+    tool("get_rejected_result", "Original sender only. Inspect untrusted display fields from a rejected "
+         "response within 24h. Does not retry or change the verdict.", dict(TASK, job_id=CID)),
     tool("bridge_help", "Show Agent Bridge commands or project memory help. No registration required.",
          {"topic": dict(TEXT, enum=["general", "memory"])}, ("topic", "project")),
     tool("memory_stats", "Current project automatic summary count, UTF-8 bytes, update time and commands.", {}),
@@ -386,7 +389,7 @@ def response(agent, message, fixed=None, chat=None, progress=None):
         reply["result"] = {
             "protocolVersion": version,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "agent-bridge", "version": "3.4.0"},
+            "serverInfo": {"name": "agent-bridge", "version": "3.5.0"},
             "instructions": f"You are the {agent} endpoint. Follow the agent-bridge skill. "
             "For user-directed delegation, map this turn's explicit model, effort, scope and "
             "permissions to request_task fields. Carry only conversation_id to related follow-ups. "
